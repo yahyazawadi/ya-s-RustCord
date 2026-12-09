@@ -224,6 +224,8 @@ pub(crate) enum Action {
     ZoomReset,
     Mute,
     Deafen,
+    ToggleSidebars,
+    ToggleServerList,
     CloseWindow,
     /// Discord's Ctrl + Alt + ↑ / ↓: the server above / below (`true`: below).
     Server(bool),
@@ -349,7 +351,8 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
         Key::S if plain => Action::Expression(crate::features::ExpressionTab::Stickers),
         Key::L if m.shift => Action::CopyChannelLink,
         Key::N if m.shift => Action::CreateServer,
-        Key::B if m.shift => Action::Soundboard,
+        Key::B if plain => Action::ToggleSidebars,
+        Key::B if m.shift => Action::ToggleServerList,
         Key::H if m.shift => Action::Help,
         Key::Enter if plain => Action::AnswerCall,
         Key::W if mac && plain => Action::CloseWindow,
@@ -751,6 +754,14 @@ impl RustCord {
                 Action::ZoomReset => self.zoom_to(ctx, 1.0),
                 Action::Mute => self.toggle_self_mute(),
                 Action::Deafen => self.toggle_self_deaf(),
+                Action::ToggleSidebars => {
+                    self.prefs.hide_channel_list = !self.prefs.hide_channel_list;
+                    self.save_prefs();
+                }
+                Action::ToggleServerList => {
+                    self.prefs.hide_server_list = !self.prefs.hide_server_list;
+                    self.save_prefs();
+                }
                 Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Action::Page(down) => {
                     if let Some(ch) = self.current_channel {

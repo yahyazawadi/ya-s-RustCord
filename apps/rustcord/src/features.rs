@@ -537,8 +537,14 @@ pub struct LocalPrefs {
     #[serde(skip_serializing)]
     pub hour24: bool,
     /// Server list + channel list width (Discord: 375 by default, dragged
-    /// between 264 and 432).
+    /// between 120 and 432).
     pub sidebar_width: f32,
+    /// Hide the left server icon rail (`guild_bar`) for narrow/vertical layouts.
+    pub hide_server_list: bool,
+    /// Hide the channel list sidebar independently of the server list.
+    pub hide_channel_list: bool,
+    /// Remember whether the right-side member list is open across restarts.
+    pub show_members: bool,
     /// Your Discord "Play sticker animations" setting as last seen (0 always,
     /// 1 on hover, 2 never), used from launch until your settings arrive:
     /// before, stickers played for the first seconds and then stopped.
@@ -769,7 +775,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { zoom: 1.0, reduced_motion: false, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, theme_color: None,
+        Self { zoom: 1.0, reduced_motion: false, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, hide_server_list: false, hide_channel_list: false, theme_color: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,

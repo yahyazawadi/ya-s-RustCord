@@ -439,6 +439,18 @@ fn paint_rtl_selection(ui: &Ui, slot: egui::layers::ShapeIdx, out: &egui::text_e
     }
 }
 
+/// Per-channel composer undo/redo stack (supports Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z).
+#[derive(Clone, Default)]
+struct DraftUndoHistory {
+    undo: Vec<(String, usize)>,
+    redo: Vec<(String, usize)>,
+    last_text: String,
+    last_cursor: usize,
+    last_time: f64,
+    was_deleting: bool,
+    initialized: bool,
+}
+
 /// Message-box layout: normal text, and for each emoji an invisible run one
 /// picture wide (the picture is painted on top by [`paint_composer_emoji`]).
 fn composer_layout(ui: &Ui, text: &str, font: FontId, color: Color32, wrap: f32) -> egui::text::LayoutJob {
@@ -1362,6 +1374,16 @@ impl RustCord {
                 self.favorites_empty_page(ui);
                 return;
             }
+            if self.prefs.hide_channel_list {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    if ui.button("Show Channel List").on_hover_text("Show Channel List (Ctrl+B)").clicked() {
+                        self.prefs.hide_channel_list = false;
+                        self.save_prefs();
+                    }
+                });
+            }
             ui.centered_and_justified(|ui| {
                 ui.label(RichText::new(crate::i18n::tr("Pick a channel to start chatting.")).size(16.0).color(t.text_muted));
             });
@@ -1411,15 +1433,36 @@ impl RustCord {
             .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 15.0, right: 8.0, top: 0.0, bottom: 0.0 }))
             .show_inside(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    if self.prefs.hide_channel_list {
+                        let (br, bb) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                        let bb = bb.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if bb.hovered() {
+                            ui.painter().rect_filled(br, 6.0, crate::style::rgba(148, 148, 156, 36));
+                        }
+                        let c = if bb.hovered() { t.header_primary } else { t.text_muted };
+                        let stroke = Stroke::new(1.75, c);
+                        let cy = br.center().y;
+                        for dx in [-3.0_f32, 2.5_f32] {
+                            let x = br.center().x + dx;
+                            ui.painter().line_segment([pos2(x - 2.5, cy - 4.0), pos2(x + 1.5, cy)], stroke);
+                            ui.painter().line_segment([pos2(x + 1.5, cy), pos2(x - 2.5, cy + 4.0)], stroke);
+                        }
+                        if bb.on_hover_text("Show Channel List (Ctrl+B)").clicked() {
+                            self.prefs.hide_channel_list = false;
+                            self.save_prefs();
+                        }
+                        ui.add_space(6.0);
+                    }
+                    let narrow_header = ui.available_width() < 540.0;
                     // Discord's search box: clamp(64px, 100cqi - 320px, 244px), so a
                     // narrow chat (search results open) shrinks it before the title.
-                    let search_w = (ui.available_width() - 320.0).clamp(64.0, 244.0);
+                    let search_w = if narrow_header { 0.0 } else { (ui.available_width() - 320.0).clamp(64.0, 244.0) };
                     // The title gets what the buttons leave (their width as last
                     // frame laid them out) and is cut there: like Discord's, it
                     // gives way first, and the buttons never draw over it.
                     let buttons_id = egui::Id::new("chat_header_buttons_w");
                     let buttons_w: f32 = ui.ctx().data(|d| d.get_temp(buttons_id)).unwrap_or(176.0);
-                    let left_w = (ui.available_width() - buttons_w - search_w - 8.0).max(0.0);
+                    let left_w = (ui.available_width() - buttons_w - search_w - 8.0).max(60.0);
                     ui.scope(|ui| {
                         ui.set_max_width(left_w);
                         ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
@@ -1532,43 +1575,54 @@ impl RustCord {
                     });
                     let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        // Search box: Discord's 244 × 32 (narrower in a narrow chat), a
-                        // hairline border on the surface, 14 px medium placeholder,
-                        // magnifier on the right.
-                        let (sr, _) = ui.allocate_exact_size(vec2(search_w, 32.0), Sense::hover());
-                        ui.painter().rect_stroke(sr, 8.0, Stroke::new(1.0_f32, crate::style::rgba(145, 145, 150, 51)));
-                        let icon_r = Rect::from_min_size(pos2(sr.right() - 25.0, sr.top() + 4.0), vec2(24.0, 24.0));
-                        ui.painter().text(icon_r.center(), Align2::CENTER_CENTER, icon::SEARCH, icon_font(14.0), t.interactive_normal);
-                        let text_r = Rect::from_min_max(pos2(sr.left() + 7.0, sr.top() + 1.0), pos2(icon_r.left() - 2.0, sr.bottom() - 1.0));
-                        // "Search A Long Server Na…": cut to fit, like Discord.
-                        let hint_color = Color32::from_rgb(166, 166, 174);
-                        let mut hint = if self.cross_dm_search(ch) {
-                            crate::i18n::tr("Search in DMs").to_string()
-                        } else {
-                            crate::i18n::trf("Search {place}", &[("place", &place)])
-                        };
-                        let fits = |s: &str| ui.painter().layout_no_wrap(s.to_string(), crate::style::medium(14.0), hint_color).size().x <= text_r.width() - 2.0;
-                        if !fits(&hint) {
-                            while hint.chars().count() > 8 && !fits(&format!("{hint}…")) {
-                                hint.pop();
+                        if narrow_header {
+                            let r = header_icon(ui, &t, icon::SEARCH, self.search.is_some(), crate::i18n::tr("Search"));
+                            if r.clicked() {
+                                if self.search.is_some() {
+                                    self.search = None;
+                                } else {
+                                    self.search = Some((String::new(), None));
+                                }
                             }
-                            hint = format!("{}…", hint.trim_end());
+                        } else {
+                            // Search box: Discord's 244 × 32 (narrower in a narrow chat), a
+                            // hairline border on the surface, 14 px medium placeholder,
+                            // magnifier on the right.
+                            let (sr, _) = ui.allocate_exact_size(vec2(search_w, 32.0), Sense::hover());
+                            ui.painter().rect_stroke(sr, 8.0, Stroke::new(1.0_f32, crate::style::rgba(145, 145, 150, 51)));
+                            let icon_r = Rect::from_min_size(pos2(sr.right() - 25.0, sr.top() + 4.0), vec2(24.0, 24.0));
+                            ui.painter().text(icon_r.center(), Align2::CENTER_CENTER, icon::SEARCH, icon_font(14.0), t.interactive_normal);
+                            let text_r = Rect::from_min_max(pos2(sr.left() + 7.0, sr.top() + 1.0), pos2(icon_r.left() - 2.0, sr.bottom() - 1.0));
+                            // "Search A Long Server Na…": cut to fit, like Discord.
+                            let hint_color = Color32::from_rgb(166, 166, 174);
+                            let mut hint = if self.cross_dm_search(ch) {
+                                crate::i18n::tr("Search in DMs").to_string()
+                            } else {
+                                crate::i18n::trf("Search {place}", &[("place", &place)])
+                            };
+                            let fits = |s: &str| ui.painter().layout_no_wrap(s.to_string(), crate::style::medium(14.0), hint_color).size().x <= text_r.width() - 2.0;
+                            if !fits(&hint) {
+                                while hint.chars().count() > 8 && !fits(&format!("{hint}…")) {
+                                    hint.pop();
+                                }
+                                hint = format!("{}…", hint.trim_end());
+                            }
+                            let key_pick = self.search_keys(ui.ctx(), search_id);
+                            let search = ui.put(
+                                text_r,
+                                TextEdit::singleline(&mut self.search_input)
+                                    .id(search_id)
+                                    .frame(false)
+                                    .font(crate::style::medium(14.0))
+                                    .hint_text(RichText::new(hint).font(crate::style::medium(14.0)).color(hint_color))
+                                    .desired_width(text_r.width())
+                                    .vertical_align(Align::Center)
+                                    .margin(vec2(0.0, 0.0)),
+                            );
+                            ui.add_space(4.0);
+                            do_search = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.search_input.trim().is_empty();
+                            search_bar = Some((sr, key_pick));
                         }
-                        let key_pick = self.search_keys(ui.ctx(), search_id);
-                        let search = ui.put(
-                            text_r,
-                            TextEdit::singleline(&mut self.search_input)
-                                .id(search_id)
-                                .frame(false)
-                                .font(crate::style::medium(14.0))
-                                .hint_text(RichText::new(hint).font(crate::style::medium(14.0)).color(hint_color))
-                                .desired_width(text_r.width())
-                                .vertical_align(Align::Center)
-                                .margin(vec2(0.0, 0.0)),
-                        );
-                        ui.add_space(4.0);
-                        do_search = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.search_input.trim().is_empty();
-                        search_bar = Some((sr, key_pick));
                         if channel.guild_id.is_some() {
                             if thread {
                                 self.thread_options(ui, ch);
@@ -6304,6 +6358,36 @@ impl RustCord {
                     }
                     // Behind the text: the selection on right-to-left rows (below).
                     let rtl_selection = ui.painter().add(Shape::Noop);
+                    let mut undo_restored: Option<usize> = None;
+                    let undo_key = id.with("draft_undo");
+                    let now = ui.input(|i| i.time);
+                    let cur_before = caret_before.map_or(draft.chars().count(), |r| r.primary.index);
+                    if focused {
+                        let redo = ui.ctx().input_mut(|i| {
+                            i.consume_key(Modifiers::COMMAND, Key::Y) || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                        });
+                        let undo = !redo && ui.ctx().input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
+                        if undo || redo {
+                            ui.ctx().data_mut(|d| {
+                                let hist = d.get_temp_mut_or_default::<DraftUndoHistory>(undo_key);
+                                if undo {
+                                    if let Some((prev_text, prev_cur)) = hist.undo.pop() {
+                                        hist.redo.push((draft.clone(), cur_before));
+                                        draft = prev_text;
+                                        undo_restored = Some(prev_cur.min(draft.chars().count()));
+                                        hist.last_text = draft.clone();
+                                        hist.last_cursor = undo_restored.unwrap();
+                                    }
+                                } else if let Some((next_text, next_cur)) = hist.redo.pop() {
+                                    hist.undo.push((draft.clone(), cur_before));
+                                    draft = next_text;
+                                    undo_restored = Some(next_cur.min(draft.chars().count()));
+                                    hist.last_text = draft.clone();
+                                    hist.last_cursor = undo_restored.unwrap();
+                                }
+                            });
+                        }
+                    }
                     let mut out = TextEdit::multiline(&mut draft)
                         .id(id)
                         .frame(false)
@@ -6315,6 +6399,40 @@ impl RustCord {
                         .layouter(&mut layouter)
                         .lock_focus(true)
                         .show(ui);
+                    if let Some(c) = undo_restored {
+                        let range = egui::text::CCursorRange::one(egui::text::CCursor::new(c));
+                        out.state.cursor.set_char_range(Some(range));
+                        out.state.clone().store(ui.ctx(), id);
+                    } else {
+                        let cur_now = out.state.cursor.char_range().map_or(draft.chars().count(), |r| r.primary.index);
+                        ui.ctx().data_mut(|d| {
+                            let hist = d.get_temp_mut_or_default::<DraftUndoHistory>(undo_key);
+                            if !hist.initialized {
+                                hist.initialized = true;
+                                hist.last_text = draft.clone();
+                                hist.last_cursor = cur_now;
+                                hist.last_time = now;
+                            } else if draft != hist.last_text {
+                                hist.redo.clear();
+                                let deleting = draft.len() < hist.last_text.len();
+                                let big_jump = draft.chars().count().abs_diff(hist.last_text.chars().count()) > 1;
+                                let boundary = !deleting && draft.chars().last().is_some_and(|c| c.is_whitespace());
+                                let paused = now - hist.last_time > 0.6;
+                                if hist.undo.is_empty() || big_jump || deleting != hist.was_deleting || boundary || paused {
+                                    hist.undo.push((hist.last_text.clone(), hist.last_cursor));
+                                    if hist.undo.len() > 100 {
+                                        hist.undo.remove(0);
+                                    }
+                                }
+                                hist.last_text = draft.clone();
+                                hist.last_cursor = cur_now;
+                                hist.last_time = now;
+                                hist.was_deleting = deleting;
+                            } else {
+                                hist.last_cursor = cur_now;
+                            }
+                        });
+                    }
                     if let Some(range) = kept_selection.filter(|_| out.response.hovered()) {
                         out.state.cursor.set_char_range(Some(range));
                         out.state.clone().store(ui.ctx(), id);

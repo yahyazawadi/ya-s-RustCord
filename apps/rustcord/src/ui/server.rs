@@ -70,6 +70,10 @@ impl RustCord {
         let dev = self.developer_mode();
         let mut picked: Option<GuildAct> = None;
         let mut tag_page = false;
+        let mut toggle_hide_servers = false;
+        let mut toggle_full_chat = false;
+        let hide_server_list = self.prefs.hide_server_list;
+        let hide_channel_list = self.prefs.hide_channel_list;
         let medium14 = crate::style::medium(14.0);
 
         // Discord web's GuildHeaderPopout (measured 2026-12-14): a 220 px menu
@@ -156,6 +160,12 @@ impl RustCord {
                         sep(ui);
                         pick(row(ui, icon::EDIT, "Edit Per-server Profile", false, None), GuildAct::PerServerProfile);
                         pick(row(ui, icon::EYE_SLASH, "Hide Muted Channels", false, Some(hide_muted)), GuildAct::HideMuted);
+                        toggle_hide_servers = row_resp(ui, icon::EYE_SLASH, "Hide Server List", false, Some(hide_server_list))
+                            .on_hover_text("Ctrl + Shift + B")
+                            .clicked();
+                        toggle_full_chat = row_resp(ui, icon::EYE_SLASH, "Hide Channel List", false, Some(hide_channel_list))
+                            .on_hover_text("Ctrl + B")
+                            .clicked();
                         if moderator || !owner {
                             sep(ui);
                         }
@@ -178,6 +188,18 @@ impl RustCord {
         if tag_page {
             self.server_menu = None;
             self.open_tag_adopt(guild);
+            return;
+        }
+        if toggle_hide_servers {
+            self.server_menu = None;
+            self.prefs.hide_server_list = !self.prefs.hide_server_list;
+            self.save_prefs();
+            return;
+        }
+        if toggle_full_chat {
+            self.server_menu = None;
+            self.prefs.hide_channel_list = !self.prefs.hide_channel_list;
+            self.save_prefs();
             return;
         }
         match picked {

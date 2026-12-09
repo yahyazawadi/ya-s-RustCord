@@ -294,8 +294,28 @@ impl RustCord {
         // not in the call (in it, the bar has it).
         let cy = header.center().y;
         let p = ui.painter_at(header);
-        p.text(pos2(header.left() + 26.0, cy), Align2::CENTER_CENTER, if stage { icon::STAGE } else { icon::SPEAK }, icon_font(20.0), t.text_muted);
-        let title = paint_text_emoji(ui, &p, pos2(header.left() + 44.0, cy), &name, crate::style::medium(16.0), t.header_primary);
+        let mut left_x = header.left();
+        if self.prefs.hide_channel_list {
+            let br = Rect::from_center_size(pos2(left_x + 22.0, cy), vec2(28.0, 28.0));
+            let bb = ui.interact(br, egui::Id::new("call_show_channels"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            if bb.hovered() {
+                p.rect_filled(br, 6.0, crate::style::rgba(148, 148, 156, 36));
+            }
+            let c = if bb.hovered() { t.header_primary } else { t.text_muted };
+            let stroke = Stroke::new(1.75, c);
+            for dx in [-3.0_f32, 2.5_f32] {
+                let x = br.center().x + dx;
+                p.line_segment([pos2(x - 2.5, cy - 4.0), pos2(x + 1.5, cy)], stroke);
+                p.line_segment([pos2(x + 1.5, cy), pos2(x - 2.5, cy + 4.0)], stroke);
+            }
+            if bb.on_hover_text("Show Channel List (Ctrl+B)").clicked() {
+                self.prefs.hide_channel_list = false;
+                self.save_prefs();
+            }
+            left_x += 34.0;
+        }
+        p.text(pos2(left_x + 26.0, cy), Align2::CENTER_CENTER, if stage { icon::STAGE } else { icon::SPEAK }, icon_font(20.0), t.text_muted);
+        let title = paint_text_emoji(ui, &p, pos2(left_x + 44.0, cy), &name, crate::style::medium(16.0), t.header_primary);
         let mut right = header.right() - 16.0;
         let mut header_button = |ui: &mut Ui, id: &str, glyph: &str, on: bool, tip: &str| -> bool {
             let b = Rect::from_center_size(pos2(right - 12.0, cy), vec2(24.0, 24.0));
