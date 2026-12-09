@@ -19,6 +19,7 @@ Customizations on top of [VRonGitHub/RustCord](https://github.com/VRonGitHub/Rus
 - **Per-Paragraph Direction & Alignment**: Switched `epaint`'s `unicode_bidi::BidiInfo::new(&text, None)` to auto-detect each paragraph's base direction from its first strong directional character (UAX #9 P2/P3). Arabic paragraphs align right and English paragraphs align left independently in the same message or composer.
 - **Unicode BiDi Mirroring**: Mirrors paired brackets (`( )`, `[ ]`, `{ }`, `< >`, `« »`, `‹ ›`) for RTL glyphs (UAX #9 L4).
 - **Visible RTL Selection**: Paints selection highlights properly across RTL/BiDi rows so `Ctrl + A`, `Shift + Arrow`, and mouse drag selections visibly highlight in blue.
+- **Neutral Message RTL Inheritance**: Neutral-only messages (`+`, `???`, `123`, emoji) inside a grouped message block inherit RTL alignment from the previous message in the group (falling back to the next message).
 
 ### 3. Composer Undo / Redo
 - **Word-Aware History**: Added per-channel `DraftUndoHistory` in the message composer that snapshots on word boundaries, delete/type transitions, pastes, and `0.6s` pauses.
@@ -30,3 +31,4 @@ git fetch upstream
 git rebase upstream/main
 cargo build --release -p rustcord
 ```
+
