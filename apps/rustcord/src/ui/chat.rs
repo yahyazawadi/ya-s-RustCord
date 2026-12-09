@@ -294,6 +294,67 @@ fn paint_rtl_selection(ui: &Ui, out: &egui::text_edit::TextEditOutput) {
     }
 }
 
+/// `Some(true)` if first strong char is RTL, `Some(false)` if LTR, `None` if neutral-only (`+`, `123`, `?`, emoji).
+fn text_dir(text: &str) -> Option<bool> {
+    for c in text.chars() {
+        if matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FEFC}') {
+            return Some(true);
+        }
+        if c.is_alphabetic() {
+            return Some(false);
+        }
+    }
+    None
+}
+
+/// For a neutral-only message (`+`, `???`, `123`), inherit RTL from the previous
+/// message in the same author's grouped block, falling back to the next message.
+fn neutral_inherits_rtl(list: &[Message], idx: usize, marker: Option<Id>, hidden: &dyn Fn(&Message) -> bool) -> bool {
+    let cur = &list[idx];
+    if text_dir(&cur.content).is_some() || cur.kind != 0 || cur.is_forward() {
+        return false;
+    }
+    let same_group = |a: &Message, b: &Message| -> bool {
+        a.author.id == b.author.id
+            && local_day(&a.timestamp) == local_day(&b.timestamp)
+            && b.id.timestamp_ms().saturating_sub(a.id.timestamp_ms()) < 7 * 60_000
+            && is_regular(a)
+            && is_regular(b)
+            && !a.is_forward()
+            && !b.is_forward()
+            && b.kind == 0
+    };
+    // Walk backward in the same group.
+    let mut prev_m = cur;
+    for p in list[..idx].iter().rev() {
+        if hidden(p) {
+            continue;
+        }
+        if marker == Some(prev_m.id) || !same_group(p, prev_m) {
+            break;
+        }
+        if let Some(rtl) = text_dir(&p.content) {
+            return rtl;
+        }
+        prev_m = p;
+    }
+    // Fallback: walk forward in the same group.
+    let mut cur_m = cur;
+    for n in &list[idx + 1..] {
+        if hidden(n) {
+            continue;
+        }
+        if marker == Some(n.id) || !same_group(cur_m, n) {
+            break;
+        }
+        if let Some(rtl) = text_dir(&n.content) {
+            return rtl;
+        }
+        cur_m = n;
+    }
+    false
+}
+
 /// Per-channel composer undo/redo stack (supports Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z).
 #[derive(Clone, Default)]
 struct DraftUndoHistory {
@@ -1901,7 +1962,7 @@ impl RustCord {
                 // bottom, egui derives the scroll position from that height every frame;
                 // a height that moved with it made the rows (names, times) jitter.
                 pad_to_whole(ui, origin);
-                for m in &cm.list {
+                for (idx, m) in cm.list.iter().enumerate() {
                     if hidden(m) {
                         continue;
                     }
@@ -1951,7 +2012,8 @@ impl RustCord {
                     if dated {
                         self.divider(ui, &day.map(|d| d.format("%-d %B %Y").to_string()).unwrap_or_default(), unread_here);
                     }
-                    self.message_row(ui, m, grouped, me, prev_toolbar, editing, actions);
+                    let inherit_rtl = neutral_inherits_rtl(&cm.list, idx, marker, &hidden);
+                    self.message_row(ui, m, grouped, inherit_rtl, me, prev_toolbar, editing, actions);
                     if unread_here && !dated {
                         // Discord's NEW line sits in the gap above the group.
                         new_line(ui, start + 8.0);
@@ -2735,7 +2797,7 @@ impl RustCord {
             ui.vertical(|ui| {
                 ui.set_max_width((ui.available_width() - 24.0).max(100.0));
                 ui.spacing_mut().item_spacing.y = 3.0;
-                self.message_body(ui, m, color, forced, editing, actions);
+                self.message_body(ui, m, color, forced, false, editing, actions);
             });
         });
     }
@@ -2746,6 +2808,7 @@ impl RustCord {
         ui: &mut Ui,
         m: &Message,
         grouped: bool,
+        inherit_rtl: bool,
         me: Option<Id>,
         prev_toolbar: Option<(Id, Rect)>,
         editing: &mut Option<EditState>,
@@ -2938,7 +3001,7 @@ impl RustCord {
                     // Discord's header line is 22 px: the text follows 2 px sooner.
                     ui.add_space(-2.0);
                 }
-                thread_card = self.message_body(ui, m, color, forced, editing, actions);
+                thread_card = self.message_body(ui, m, color, forced, inherit_rtl, editing, actions);
             });
         });
         // Discord's spine down into the thread's card: from where the
@@ -3149,12 +3212,14 @@ impl RustCord {
     /// A message's content and accessories; the card of a thread started
     /// from it comes back with where the accessories begin, for the spine
     /// joining it to the avatar column.
+    #[allow(clippy::too_many_arguments)]
     fn message_body(
         &self,
         ui: &mut Ui,
         m: &Message,
         color: Color32,
         forced: bool,
+        inherit_rtl: bool,
         editing: &mut Option<EditState>,
         actions: &mut Vec<UiAction>,
     ) -> Option<(f32, Rect)> {
@@ -3248,7 +3313,13 @@ impl RustCord {
             } else if !m.content.is_empty() && !link_only_media(m) {
                 // "(edited)" goes at the end of the text, when it ends in a line of text.
                 self.edited_suffix.set(m.edited_timestamp.is_some());
-                self.render_markdown(ui, m, &m.content, color, forced, actions);
+                if inherit_rtl {
+                    ui.with_layout(egui::Layout::top_down(Align::RIGHT), |ui| {
+                        self.render_markdown(ui, m, &m.content, color, forced, actions);
+                    });
+                } else {
+                    self.render_markdown(ui, m, &m.content, color, forced, actions);
+                }
                 edited_shown = m.edited_timestamp.is_some() && !self.edited_suffix.take();
             }
 
