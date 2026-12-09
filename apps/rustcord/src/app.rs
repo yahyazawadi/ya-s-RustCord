@@ -613,7 +613,7 @@ impl RustCord {
         crate::features::own_zoom_keys(&cc.egui_ctx);
         crate::features::apply_prefs(&prefs);
         // Kept from the last run, like Discord's MediaEngineStore.
-        let (self_mute, self_deaf) = (prefs.self_mute, prefs.self_deaf);
+        let (self_mute, self_deaf, show_members) = (prefs.self_mute, prefs.self_deaf, prefs.show_members);
         let Launch { accounts, session } = launch;
         let nav = crate::features::load_nav(crate::features::nav_file(session.as_ref().map(|(id, _)| *id)).as_deref());
         let tray = crate::tray::start(cc.egui_ctx.clone());
@@ -720,7 +720,7 @@ impl RustCord {
             captcha: None,
             login_opened_at: None,
             retired_login_view: None,
-            show_members: true,
+            show_members,
             show_group_members: true,
             group_invite: None,
             group_leave: None,

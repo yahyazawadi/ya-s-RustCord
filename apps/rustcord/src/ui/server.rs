@@ -71,6 +71,10 @@ impl RustCord {
         let moderator = community && has(super::guild_menu::INCIDENT_PERMS);
         let mut picked: Option<GuildAct> = None;
         let mut tag_page = false;
+        let mut toggle_hide_servers = false;
+        let mut toggle_full_chat = false;
+        let hide_server_list = self.prefs.hide_server_list;
+        let hide_channel_list = self.prefs.hide_channel_list;
         let medium14 = crate::style::medium(14.0);
 
         let area = egui::Area::new(egui::Id::new("server_menu"))
@@ -85,10 +89,10 @@ impl RustCord {
                     .shadow(shadow())
                     .inner_margin(Margin::symmetric(6.0, 6.0))
                     .show(ui, |ui| {
-                        ui.set_width(anchor.width() - 28.0);
+                        ui.set_width((anchor.width() - 28.0).max(180.0));
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        // glyph, label, danger?, checkbox state; true when clicked
-                        let row = |ui: &mut Ui, glyph: &str, label: &str, danger: bool, check: Option<bool>| -> bool {
+                        // glyph, label, danger?, checkbox state; returns Response
+                        let row_resp = |ui: &mut Ui, glyph: &str, label: &str, danger: bool, check: Option<bool>| -> egui::Response {
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                             let color = if danger { t.danger } else if resp.hovered() { t.header_primary } else { t.interactive_normal };
                             if resp.hovered() {
@@ -110,7 +114,10 @@ impl RustCord {
                                     ui.painter().rect_stroke(b, 4.0, Stroke::new(1.5_f32, t.interactive_normal));
                                 }
                             }
-                            resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                        };
+                        let row = |ui: &mut Ui, glyph: &str, label: &str, danger: bool, check: Option<bool>| -> bool {
+                            row_resp(ui, glyph, label, danger, check).clicked()
                         };
                         let sep = |ui: &mut Ui| {
                             ui.add_space(4.0);
@@ -168,6 +175,12 @@ impl RustCord {
                         sep(ui);
                         pick(row(ui, icon::EDIT, "Edit Per-server Profile", false, None), GuildAct::PerServerProfile);
                         pick(row(ui, icon::EYE_SLASH, "Hide Muted Channels", false, Some(hide_muted)), GuildAct::HideMuted);
+                        toggle_hide_servers = row_resp(ui, icon::EYE_SLASH, "Hide Server List", false, Some(hide_server_list))
+                            .on_hover_text("Ctrl + Shift + B")
+                            .clicked();
+                        toggle_full_chat = row_resp(ui, icon::EYE_SLASH, "Hide Channel List", false, Some(hide_channel_list))
+                            .on_hover_text("Ctrl + B")
+                            .clicked();
                         if moderator || !owner {
                             sep(ui);
                         }
@@ -187,6 +200,18 @@ impl RustCord {
         if tag_page {
             self.server_menu = None;
             self.open_tag_adopt(guild);
+            return;
+        }
+        if toggle_hide_servers {
+            self.server_menu = None;
+            self.prefs.hide_server_list = !self.prefs.hide_server_list;
+            self.save_prefs();
+            return;
+        }
+        if toggle_full_chat {
+            self.server_menu = None;
+            self.prefs.hide_channel_list = !self.prefs.hide_channel_list;
+            self.save_prefs();
             return;
         }
         match picked {

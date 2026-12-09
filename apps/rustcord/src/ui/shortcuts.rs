@@ -176,6 +176,8 @@ pub(crate) enum Action {
     ZoomReset,
     Mute,
     Deafen,
+    ToggleSidebars,
+    ToggleServerList,
     CloseWindow,
 }
 
@@ -219,6 +221,8 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
         Key::Num0 => Action::ZoomReset,
         Key::M if m.shift => Action::Mute,
         Key::D if m.shift => Action::Deafen,
+        Key::B if plain => Action::ToggleSidebars,
+        Key::B if m.shift => Action::ToggleServerList,
         Key::W if mac && plain => Action::CloseWindow,
         _ => return None,
     })
@@ -376,6 +380,14 @@ impl RustCord {
                 Action::ZoomReset => self.zoom_to(ctx, 1.0),
                 Action::Mute => self.toggle_self_mute(),
                 Action::Deafen => self.toggle_self_deaf(),
+                Action::ToggleSidebars => {
+                    self.prefs.hide_channel_list = !self.prefs.hide_channel_list;
+                    self.save_prefs();
+                }
+                Action::ToggleServerList => {
+                    self.prefs.hide_server_list = !self.prefs.hide_server_list;
+                    self.save_prefs();
+                }
                 Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
         }

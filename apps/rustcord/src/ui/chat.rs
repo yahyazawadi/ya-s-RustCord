@@ -259,6 +259,53 @@ fn composer_emoji_spans(text: &str) -> Vec<(usize, usize, String)> {
     out
 }
 
+/// Paint visible selection highlights on RTL/BiDi rows where egui's LTR-assumed min/max X is inverted.
+fn paint_rtl_selection(ui: &Ui, out: &egui::text_edit::TextEditOutput) {
+    let Some(r) = out.state.cursor.char_range() else { return };
+    let (sel_min, sel_max) = (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index));
+    if sel_min == sel_max {
+        return;
+    }
+    let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.38);
+    let painter = ui.painter().with_clip_rect(out.response.rect.intersect(ui.clip_rect()));
+    let mut row_start = 0usize;
+    for row in &out.galley.rows {
+        let len = row.glyphs.len();
+        let row_end = row_start + len;
+        if row.glyphs.iter().any(|g| g.is_rtl()) && sel_max > row_start && sel_min < row_end {
+            let a = sel_min.saturating_sub(row_start).min(len);
+            let b = (sel_max - row_start).min(len);
+            if a < b {
+                let (mut x0, mut x1) = (f32::INFINITY, f32::NEG_INFINITY);
+                for g in &row.glyphs[a..b] {
+                    x0 = x0.min(g.pos.x);
+                    x1 = x1.max(g.pos.x + g.advance_width);
+                }
+                if x0 < x1 {
+                    let rect = Rect::from_min_max(
+                        pos2(out.galley_pos.x + x0, out.galley_pos.y + row.rect.min.y),
+                        pos2(out.galley_pos.x + x1, out.galley_pos.y + row.rect.max.y),
+                    );
+                    painter.rect_filled(rect, 2.0, fill);
+                }
+            }
+        }
+        row_start = row_end + usize::from(row.ends_with_newline);
+    }
+}
+
+/// Per-channel composer undo/redo stack (supports Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z).
+#[derive(Clone, Default)]
+struct DraftUndoHistory {
+    undo: Vec<(String, usize)>,
+    redo: Vec<(String, usize)>,
+    last_text: String,
+    last_cursor: usize,
+    last_time: f64,
+    was_deleting: bool,
+    initialized: bool,
+}
+
 /// Message-box layout: normal text, and for each emoji an invisible run one
 /// picture wide (the picture is painted on top by [`paint_composer_emoji`]).
 fn composer_layout(ui: &Ui, text: &str, font: FontId, color: Color32, wrap: f32) -> egui::text::LayoutJob {
@@ -733,6 +780,16 @@ impl RustCord {
             return;
         }
         let Some(ch) = self.current_channel else {
+            if self.prefs.hide_channel_list {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    if ui.button("Show Channel List").on_hover_text("Show Channel List (Ctrl+B)").clicked() {
+                        self.prefs.hide_channel_list = false;
+                        self.save_prefs();
+                    }
+                });
+            }
             ui.centered_and_justified(|ui| {
                 ui.label(RichText::new(crate::i18n::tr("Pick a channel to start chatting.")).size(16.0).color(t.text_muted));
             });
@@ -767,7 +824,29 @@ impl RustCord {
             .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 15.0, right: 8.0, top: 0.0, bottom: 0.0 }))
             .show_inside(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let left_w = (ui.available_width() - 420.0).max(120.0);
+                    if self.prefs.hide_channel_list {
+                        let (br, bb) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                        let bb = bb.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if bb.hovered() {
+                            ui.painter().rect_filled(br, 6.0, crate::style::rgba(148, 148, 156, 36));
+                        }
+                        let c = if bb.hovered() { t.header_primary } else { t.text_muted };
+                        let stroke = Stroke::new(1.75, c);
+                        let cy = br.center().y;
+                        for dx in [-3.0_f32, 2.5_f32] {
+                            let x = br.center().x + dx;
+                            ui.painter().line_segment([pos2(x - 2.5, cy - 4.0), pos2(x + 1.5, cy)], stroke);
+                            ui.painter().line_segment([pos2(x + 1.5, cy), pos2(x - 2.5, cy + 4.0)], stroke);
+                        }
+                        if bb.on_hover_text("Show Channel List (Ctrl+B)").clicked() {
+                            self.prefs.hide_channel_list = false;
+                            self.save_prefs();
+                        }
+                        ui.add_space(6.0);
+                    }
+                    let narrow_header = ui.available_width() < 540.0;
+                    let right_reserve = if narrow_header { 180.0 } else { 420.0 };
+                    let left_w = (ui.available_width() - right_reserve).max(60.0);
                     ui.scope(|ui| {
                         ui.set_max_width(left_w);
                         if channel.guild_id.is_some() {
@@ -831,38 +910,49 @@ impl RustCord {
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        // Search box: Discord's 244 × 32, a hairline border on the
-                        // surface, 14 px medium placeholder, magnifier on the right.
-                        let (sr, _) = ui.allocate_exact_size(vec2(244.0, 32.0), Sense::hover());
-                        ui.painter().rect_stroke(sr, 8.0, Stroke::new(1.0_f32, crate::style::rgba(145, 145, 150, 51)));
-                        let icon_r = Rect::from_min_size(pos2(sr.right() - 25.0, sr.top() + 4.0), vec2(24.0, 24.0));
-                        ui.painter().text(icon_r.center(), Align2::CENTER_CENTER, icon::SEARCH, icon_font(14.0), t.interactive_normal);
-                        let text_r = Rect::from_min_max(pos2(sr.left() + 7.0, sr.top() + 1.0), pos2(icon_r.left() - 2.0, sr.bottom() - 1.0));
-                        // "Search A Long Server Na…": cut to fit, like Discord.
-                        let hint_color = Color32::from_rgb(166, 166, 174);
-                        let mut hint = crate::i18n::trf("Search {place}", &[("place", &place)]);
-                        let fits = |s: &str| ui.painter().layout_no_wrap(s.to_string(), crate::style::medium(14.0), hint_color).size().x <= text_r.width() - 2.0;
-                        if !fits(&hint) {
-                            while hint.chars().count() > 8 && !fits(&format!("{hint}…")) {
-                                hint.pop();
+                        if narrow_header {
+                            let r = header_icon(ui, &t, icon::SEARCH, self.search.is_some(), crate::i18n::tr("Search"));
+                            if r.clicked() {
+                                if self.search.is_some() {
+                                    self.search = None;
+                                } else {
+                                    self.search = Some((String::new(), None));
+                                }
                             }
-                            hint = format!("{}…", hint.trim_end());
+                        } else {
+                            // Search box: Discord's 244 × 32, a hairline border on the
+                            // surface, 14 px medium placeholder, magnifier on the right.
+                            let (sr, _) = ui.allocate_exact_size(vec2(244.0, 32.0), Sense::hover());
+                            ui.painter().rect_stroke(sr, 8.0, Stroke::new(1.0_f32, crate::style::rgba(145, 145, 150, 51)));
+                            let icon_r = Rect::from_min_size(pos2(sr.right() - 25.0, sr.top() + 4.0), vec2(24.0, 24.0));
+                            ui.painter().text(icon_r.center(), Align2::CENTER_CENTER, icon::SEARCH, icon_font(14.0), t.interactive_normal);
+                            let text_r = Rect::from_min_max(pos2(sr.left() + 7.0, sr.top() + 1.0), pos2(icon_r.left() - 2.0, sr.bottom() - 1.0));
+                            // "Search A Long Server Na…": cut to fit, like Discord.
+                            let hint_color = Color32::from_rgb(166, 166, 174);
+                            let mut hint = crate::i18n::trf("Search {place}", &[("place", &place)]);
+                            let fits = |s: &str| ui.painter().layout_no_wrap(s.to_string(), crate::style::medium(14.0), hint_color).size().x <= text_r.width() - 2.0;
+                            if !fits(&hint) {
+                                while hint.chars().count() > 8 && !fits(&format!("{hint}…")) {
+                                    hint.pop();
+                                }
+                                hint = format!("{}…", hint.trim_end());
+                            }
+                            let key_pick = self.search_keys(ui.ctx(), search_id);
+                            let search = ui.put(
+                                text_r,
+                                TextEdit::singleline(&mut self.search_input)
+                                    .id(search_id)
+                                    .frame(false)
+                                    .font(crate::style::medium(14.0))
+                                    .hint_text(RichText::new(hint).font(crate::style::medium(14.0)).color(hint_color))
+                                    .desired_width(text_r.width())
+                                    .vertical_align(Align::Center)
+                                    .margin(vec2(0.0, 0.0)),
+                            );
+                            ui.add_space(4.0);
+                            do_search = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.search_input.trim().is_empty();
+                            search_bar = Some((sr, key_pick));
                         }
-                        let key_pick = self.search_keys(ui.ctx(), search_id);
-                        let search = ui.put(
-                            text_r,
-                            TextEdit::singleline(&mut self.search_input)
-                                .id(search_id)
-                                .frame(false)
-                                .font(crate::style::medium(14.0))
-                                .hint_text(RichText::new(hint).font(crate::style::medium(14.0)).color(hint_color))
-                                .desired_width(text_r.width())
-                                .vertical_align(Align::Center)
-                                .margin(vec2(0.0, 0.0)),
-                        );
-                        ui.add_space(4.0);
-                        do_search = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.search_input.trim().is_empty();
-                        search_bar = Some((sr, key_pick));
                         if channel.guild_id.is_some() {
                             let r = header_icon(ui, &t, icon::PEOPLE, self.show_members, if self.show_members { crate::i18n::tr("Hide Member List") } else { crate::i18n::tr("Show Member List") });
                             toggle_members = r.clicked();
@@ -930,6 +1020,8 @@ impl RustCord {
         }
         if toggle_members {
             self.show_members = !self.show_members;
+            self.prefs.show_members = self.show_members;
+            self.save_prefs();
         }
         if toggle_group_members {
             self.show_group_members = !self.show_group_members;
@@ -4055,6 +4147,36 @@ impl RustCord {
                         self.compose.blurred = None;
                         ui.memory_mut(|m| m.request_focus(id));
                     }
+                    let mut undo_restored: Option<usize> = None;
+                    let undo_key = id.with("draft_undo");
+                    let now = ui.input(|i| i.time);
+                    let cur_before = caret_before.map_or(draft.chars().count(), |r| r.primary.index);
+                    if focused {
+                        let redo = ui.ctx().input_mut(|i| {
+                            i.consume_key(Modifiers::COMMAND, Key::Y) || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                        });
+                        let undo = !redo && ui.ctx().input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
+                        if undo || redo {
+                            ui.ctx().data_mut(|d| {
+                                let hist = d.get_temp_mut_or_default::<DraftUndoHistory>(undo_key);
+                                if undo {
+                                    if let Some((prev_text, prev_cur)) = hist.undo.pop() {
+                                        hist.redo.push((draft.clone(), cur_before));
+                                        draft = prev_text;
+                                        undo_restored = Some(prev_cur.min(draft.chars().count()));
+                                        hist.last_text = draft.clone();
+                                        hist.last_cursor = undo_restored.unwrap();
+                                    }
+                                } else if let Some((next_text, next_cur)) = hist.redo.pop() {
+                                    hist.undo.push((draft.clone(), cur_before));
+                                    draft = next_text;
+                                    undo_restored = Some(next_cur.min(draft.chars().count()));
+                                    hist.last_text = draft.clone();
+                                    hist.last_cursor = undo_restored.unwrap();
+                                }
+                            });
+                        }
+                    }
                     let mut out = TextEdit::multiline(&mut draft)
                         .id(id)
                         .frame(false)
@@ -4065,10 +4187,45 @@ impl RustCord {
                         .margin(vec2(4.0, 17.0))
                         .layouter(&mut layouter)
                         .show(ui);
+                    if let Some(c) = undo_restored {
+                        let range = egui::text::CCursorRange::one(egui::text::CCursor::new(c));
+                        out.state.cursor.set_char_range(Some(range));
+                        out.state.clone().store(ui.ctx(), id);
+                    } else {
+                        let cur_now = out.state.cursor.char_range().map_or(draft.chars().count(), |r| r.primary.index);
+                        ui.ctx().data_mut(|d| {
+                            let hist = d.get_temp_mut_or_default::<DraftUndoHistory>(undo_key);
+                            if !hist.initialized {
+                                hist.initialized = true;
+                                hist.last_text = draft.clone();
+                                hist.last_cursor = cur_now;
+                                hist.last_time = now;
+                            } else if draft != hist.last_text {
+                                hist.redo.clear();
+                                let deleting = draft.len() < hist.last_text.len();
+                                let big_jump = draft.chars().count().abs_diff(hist.last_text.chars().count()) > 1;
+                                let boundary = !deleting && draft.chars().last().is_some_and(|c| c.is_whitespace());
+                                let paused = now - hist.last_time > 0.6;
+                                if hist.undo.is_empty() || big_jump || deleting != hist.was_deleting || boundary || paused {
+                                    hist.undo.push((hist.last_text.clone(), hist.last_cursor));
+                                    if hist.undo.len() > 100 {
+                                        hist.undo.remove(0);
+                                    }
+                                }
+                                hist.last_text = draft.clone();
+                                hist.last_cursor = cur_now;
+                                hist.last_time = now;
+                                hist.was_deleting = deleting;
+                            } else {
+                                hist.last_cursor = cur_now;
+                            }
+                        });
+                    }
                     if let Some(range) = kept_selection.filter(|_| out.response.hovered()) {
                         out.state.cursor.set_char_range(Some(range));
                         out.state.clone().store(ui.ctx(), id);
                     }
+                    paint_rtl_selection(ui, &out);
                     // The caret never rests inside an emoji: an arrow key steps
                     // over it, a click lands on its nearer side.
                     if let Some(r) = out.state.cursor.char_range() {

@@ -1106,6 +1106,26 @@ impl RustCord {
                     // Widths below are exact; item spacing would push the row
                     // (and the resizable sidebar) wider than the panel.
                     ui.spacing_mut().item_spacing.x = 0.0;
+                    if self.prefs.hide_server_list {
+                        let (br, bb) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                        let bb = bb.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if bb.hovered() {
+                            ui.painter().rect_filled(br, 6.0, crate::style::rgba(148, 148, 156, 36));
+                        }
+                        let c = if bb.hovered() { t.header_primary } else { t.text_muted };
+                        let stroke = Stroke::new(1.75, c);
+                        let cy = br.center().y;
+                        for dx in [-3.0_f32, 2.5_f32] {
+                            let x = br.center().x + dx;
+                            ui.painter().line_segment([pos2(x - 2.5, cy - 4.0), pos2(x + 1.5, cy)], stroke);
+                            ui.painter().line_segment([pos2(x + 1.5, cy), pos2(x - 2.5, cy + 4.0)], stroke);
+                        }
+                        if bb.on_hover_text("Show Server List (Ctrl+Shift+B)").clicked() {
+                            self.prefs.hide_server_list = false;
+                            self.save_prefs();
+                        }
+                        ui.add_space(4.0);
+                    }
                     if home {
                         // Discord's grey button, label centred in 14 px medium.
                         let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::click());
@@ -1117,7 +1137,8 @@ impl RustCord {
                     } else if real_guild.is_some() {
                         // Server name with its chevron (Discord's server menu), then
                         // "Invite People" on the right, like Discord's refreshed header.
-                        let can_invite = real_guild.is_some_and(|g| self.store.has_perm(g, discord::model::permissions::CREATE_INSTANT_INVITE));
+                        let full = ui.available_width();
+                        let can_invite = full >= 72.0 && real_guild.is_some_and(|g| self.store.has_perm(g, discord::model::permissions::CREATE_INSTANT_INVITE));
                         let invite_w = if can_invite { 40.0 } else { 0.0 };
                         // Discord: 16 px semibold, the chevron 2 px after it; over a
                         // banner white with a soft drop shadow. A server badge
@@ -1125,8 +1146,7 @@ impl RustCord {
                         let font = FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into()));
                         let name_w = ui.painter().layout_no_wrap(title.clone(), font.clone(), t.header_primary).size().x;
                         let badge_w = if guild_badge.is_some() { 28.0 } else { 0.0 };
-                        let full = ui.available_width();
-                        let w = (badge_w + name_w + 8.0 + 22.0 + 6.0).min(full - invite_w);
+                        let w = (badge_w + name_w + 8.0 + 22.0 + 6.0).clamp(0.0, (full - invite_w).max(0.0));
                         let (r, b) = ui.allocate_exact_size(vec2(w, super::dense(34.0)), Sense::click());
                         if b.hovered() || menu_open {
                             ui.painter().rect_filled(r, 6.0, overlay(0.12));
@@ -1189,7 +1209,7 @@ impl RustCord {
         // Discord's channel scroller stops 12 px under the user panel's top edge
         // (behind the panel) with 16 px of padding after the last row, so no
         // channel ever shows beside or below the panel.
-        let list_gap = self.lists_bottom_gap() + 4.0;
+        let list_gap = if self.user_panel_shown() { self.lists_bottom_gap() + 4.0 } else { 0.0 };
         let (new_scroll_y, list_rect) = CentralPanel::default()
             .frame(Frame::none().fill(if banner.is_some() { Color32::TRANSPARENT } else { t.page(t.bg_secondary) }))
             .show_inside(ui, |ui| {
