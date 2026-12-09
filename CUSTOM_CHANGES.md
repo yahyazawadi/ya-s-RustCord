@@ -20,6 +20,7 @@ Customizations on top of [VRonGitHub/RustCord](https://github.com/VRonGitHub/Rus
 - **Unicode BiDi Mirroring**: Mirrors paired brackets (`( )`, `[ ]`, `{ }`, `< >`, `« »`, `‹ ›`) for RTL glyphs (UAX #9 L4).
 - **Visible RTL Selection**: Paints selection highlights properly across RTL/BiDi rows so `Ctrl + A`, `Shift + Arrow`, and mouse drag selections visibly highlight in blue.
 - **Neutral Message RTL Inheritance**: Neutral-only messages (`+`, `???`, `123`, emoji) inside a grouped message block inherit RTL alignment from the previous message in the group (falling back to the next message).
+- **Reaction Alignment Setting**: Added **Reaction alignment** in **Settings → Appearance** (`Always left` [default], `Always right`, or `Right on RTL only`), persisted in `prefs.json`.
 
 ### 3. Composer Undo / Redo
 - **Word-Aware History**: Added per-channel `DraftUndoHistory` in the message composer that snapshots on word boundaries, delete/type transitions, pastes, and `0.6s` pauses.

@@ -2508,6 +2508,19 @@ impl RustCord {
             self.prefs.compact_avatars = v;
             self.save_prefs();
         }
+        ui.add_space(6.0);
+        subheading(ui, t, "Reaction alignment");
+        for (opt, title) in [
+            (crate::features::ReactionAlignment::AlwaysLeft, "Always left"),
+            (crate::features::ReactionAlignment::AlwaysRight, "Always right"),
+            (crate::features::ReactionAlignment::RightOnRtl, "Right on RTL only"),
+        ] {
+            if radio_row(ui, t, title, "", self.prefs.reaction_alignment == opt) && self.prefs.reaction_alignment != opt {
+                self.prefs.reaction_alignment = opt;
+                self.save_prefs();
+            }
+        }
+        ui.add_space(12.0);
         if self.proto_ready() {
             let shown = self.store.favorites.guild_visible != Some(false);
             if let Some(v) = toggle_row(ui, t, "Show Favourites server", "Your Favourites stay saved, even if you toggle this off.", shown) {

@@ -278,6 +278,7 @@ fn paint_rtl_selection(ui: &Ui, out: &egui::text_edit::TextEditOutput) {
             let a = sel_min.saturating_sub(row_start).min(len);
             let b = (sel_max - row_start).min(len);
             if a < b {
+                // `row.glyphs` is in visual order; for pure-RTL rows, logical `[a..b]` still spans the right visual bounds.
                 let (mut x0, mut x1) = (f32::INFINITY, f32::NEG_INFINITY);
                 for g in &row.glyphs[a..b] {
                     x0 = x0.min(g.pos.x);
@@ -3515,7 +3516,17 @@ impl RustCord {
         // Reactions.
         if !m.reactions.is_empty() && self.discord_setting("render_reactions", true) {
             ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
+            let align_right = match self.prefs.reaction_alignment {
+                crate::features::ReactionAlignment::AlwaysLeft => false,
+                crate::features::ReactionAlignment::AlwaysRight => true,
+                crate::features::ReactionAlignment::RightOnRtl => text_dir(&m.content).unwrap_or(inherit_rtl),
+            };
+            let layout = if align_right {
+                egui::Layout::right_to_left(egui::Align::Min).with_main_wrap(true)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true)
+            };
+            ui.with_layout(layout, |ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 for r in &m.reactions {
                     let chip = self.reaction_chip(ui, r);
@@ -3535,11 +3546,16 @@ impl RustCord {
                     let (r, b) = ui.allocate_exact_size(vec2(26.0, 30.0), Sense::click());
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(16.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
                     if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Add Reaction")).clicked() {
-                        actions.push(UiAction::OpenPicker { channel: m.channel_id, msg: m.id, pos: r.right_top() });
+                        actions.push(UiAction::OpenPicker { channel: m.channel_id, msg: m.id, pos: if align_right { r.left_top() } else { r.right_top() } });
                     }
                 }
                 let row = ui.min_rect();
-                ui.ctx().data_mut(|d| d.insert_temp(row_id, Rect::from_min_max(row.min, pos2(row.right() + 30.0, row.bottom()))));
+                let hover_rect = if align_right {
+                    Rect::from_min_max(pos2(row.left() - 30.0, row.top()), row.max)
+                } else {
+                    Rect::from_min_max(row.min, pos2(row.right() + 30.0, row.bottom()))
+                };
+                ui.ctx().data_mut(|d| d.insert_temp(row_id, hover_rect));
             });
         }
 

@@ -128,6 +128,7 @@ pub fn layout(fonts: &mut FontsImpl, job: Arc<LayoutJob>) -> Galley {
             let is_last_row = i + 1 == num_rows;
             let justify_row = justify && !row.ends_with_newline && !is_last_row;
             if job.halign == Align::LEFT && wrap_width.is_finite() && base_level % 2 == 1 {
+                // `Align::RIGHT` anchors the row at x = 0 (`[-width, 0]`); shift by `wrap_width` into `[0, wrap_width]`.
                 halign_and_justify_row(point_scale, row, Align::RIGHT, wrap_width, false);
                 for glyph in &mut row.glyphs {
                     glyph.pos.x = point_scale.round_to_pixel(glyph.pos.x + wrap_width);

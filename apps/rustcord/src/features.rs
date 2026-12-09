@@ -392,6 +392,16 @@ pub struct AccountEdit {
     pub pending: Option<(reqwest::Method, String, Option<serde_json::Value>)>,
 }
 
+/// Horizontal alignment for message reaction pills.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReactionAlignment {
+    #[default]
+    AlwaysLeft,
+    AlwaysRight,
+    RightOnRtl,
+}
+
 /// RustCord-only preferences (Discord keeps these per device too).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -409,6 +419,8 @@ pub struct LocalPrefs {
     pub hide_channel_list: bool,
     /// Remember whether the right-side member list is open across restarts.
     pub show_members: bool,
+    /// Where message reaction pills are placed (always left, always right, or right on RTL messages only).
+    pub reaction_alignment: ReactionAlignment,
     /// Your Discord "Play sticker animations" setting as last seen (0 always,
     /// 1 on hover, 2 never), used from launch until your settings arrive:
     /// before, stickers played for the first seconds and then stopped.
@@ -574,7 +586,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { zoom: 1.0, reduced_motion: false, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, hide_server_list: false, hide_channel_list: false, show_members: true, theme_color: None,
+        Self { zoom: 1.0, reduced_motion: false, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, hide_server_list: false, hide_channel_list: false, show_members: true, reaction_alignment: ReactionAlignment::AlwaysLeft, theme_color: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
