@@ -439,6 +439,67 @@ fn paint_rtl_selection(ui: &Ui, slot: egui::layers::ShapeIdx, out: &egui::text_e
     }
 }
 
+/// `Some(true)` if first strong char is RTL, `Some(false)` if LTR, `None` if neutral-only (`+`, `123`, `?`, emoji).
+fn text_dir(text: &str) -> Option<bool> {
+    for c in text.chars() {
+        if matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FEFC}') {
+            return Some(true);
+        }
+        if c.is_alphabetic() {
+            return Some(false);
+        }
+    }
+    None
+}
+
+/// For a neutral-only message (`+`, `???`, `123`), inherit RTL from the previous
+/// message in the same author's grouped block, falling back to the next message.
+fn neutral_inherits_rtl(list: &[Message], idx: usize, marker: Option<Id>, hidden: &dyn Fn(&Message) -> bool) -> bool {
+    let cur = &list[idx];
+    if text_dir(&cur.content).is_some() || cur.kind != 0 || cur.is_forward() {
+        return false;
+    }
+    let same_group = |a: &Message, b: &Message| -> bool {
+        a.author.id == b.author.id
+            && local_day(&a.timestamp) == local_day(&b.timestamp)
+            && b.id.timestamp_ms().saturating_sub(a.id.timestamp_ms()) < 7 * 60_000
+            && is_regular(a)
+            && is_regular(b)
+            && !a.is_forward()
+            && !b.is_forward()
+            && b.kind == 0
+    };
+    // Walk backward in the same group.
+    let mut prev_m = cur;
+    for p in list[..idx].iter().rev() {
+        if hidden(p) {
+            continue;
+        }
+        if marker == Some(prev_m.id) || !same_group(p, prev_m) {
+            break;
+        }
+        if let Some(rtl) = text_dir(&p.content) {
+            return rtl;
+        }
+        prev_m = p;
+    }
+    // Fallback: walk forward in the same group.
+    let mut cur_m = cur;
+    for n in &list[idx + 1..] {
+        if hidden(n) {
+            continue;
+        }
+        if marker == Some(n.id) || !same_group(cur_m, n) {
+            break;
+        }
+        if let Some(rtl) = text_dir(&n.content) {
+            return rtl;
+        }
+        cur_m = n;
+    }
+    false
+}
+
 /// Per-channel composer undo/redo stack (supports Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z).
 #[derive(Clone, Default)]
 struct DraftUndoHistory {
@@ -2987,16 +3048,16 @@ impl RustCord {
                 // a height that moved with it made the rows (names, times) jitter.
                 pad_to_whole(ui, origin);
                 // The messages, with the deleted ones still fading in their places.
-                let (mut live, mut leaving) = (cm.list.iter().peekable(), gone.iter().peekable());
+                let (mut live, mut leaving) = (cm.list.iter().enumerate().peekable(), gone.iter().peekable());
                 let rows = std::iter::from_fn(|| match (live.peek(), leaving.peek()) {
-                    (Some(m), Some((g, _))) if g.id < m.id => leaving.next().map(|(g, look)| (g, Some(*look))),
-                    (Some(_), _) => live.next().map(|m| (m, None)),
-                    (None, _) => leaving.next().map(|(g, look)| (g, Some(*look))),
+                    (Some((_, m)), Some((g, _))) if g.id < m.id => leaving.next().map(|(g, look)| (None, g, Some(*look))),
+                    (Some(_), _) => live.next().map(|(idx, m)| (Some(idx), m, None)),
+                    (None, _) => leaving.next().map(|(g, look)| (None, g, Some(*look))),
                 });
                 let mut moving = false;
                 let mut fold: Option<FoldRun> = None;
                 self.picture_w.set(0.0);
-                for (m, gone_look) in rows {
+                for (live_idx, m, gone_look) in rows {
                     if hidden(m) {
                         continue;
                     }
@@ -3121,6 +3182,7 @@ impl RustCord {
                     let dated = new_day && day.is_some();
                     // Discord's "LL": "December 5, 2026".
                     let date = || crate::dates::cached_iso(&m.timestamp, Shown::Format(Format::LongDate));
+                    let inherit_rtl = live_idx.is_some_and(|idx| neutral_inherits_rtl(&cm.list, idx, marker, &hidden));
                     if let Some((look, full)) = look {
                         // Laid out whole, in a child cut to the share of its
                         // height it has room for, and only that room taken.
@@ -3132,7 +3194,7 @@ impl RustCord {
                         if dated {
                             self.divider(&mut row, &date(), unread_here);
                         }
-                        self.message_row(&mut row, m, grouped, unread_here && !dated, me, prev_toolbar, editing, actions);
+                        self.message_row(&mut row, m, grouped, unread_here && !dated, inherit_rtl, me, prev_toolbar, editing, actions);
                         if toolbar {
                             self.post_toolbar(&mut row, channel, m, last_id == Some(m.id), actions);
                         }
@@ -3145,7 +3207,7 @@ impl RustCord {
                         if dated {
                             self.divider(ui, &date(), unread_here);
                         }
-                        self.message_row(ui, m, grouped, unread_here && !dated, me, prev_toolbar, editing, actions);
+                        self.message_row(ui, m, grouped, unread_here && !dated, inherit_rtl, me, prev_toolbar, editing, actions);
                         if toolbar {
                             self.post_toolbar(ui, channel, m, last_id == Some(m.id), actions);
                         }
@@ -4519,7 +4581,7 @@ impl RustCord {
             ui.vertical(|ui| {
                 ui.set_max_width((ui.available_width() - 24.0).max(100.0));
                 ui.spacing_mut().item_spacing.y = 3.0;
-                self.message_body(ui, m, color, forced, editing, actions);
+                self.message_body(ui, m, color, forced, false, editing, actions);
             });
         });
     }
@@ -4586,6 +4648,7 @@ impl RustCord {
         m: &Message,
         grouped: bool,
         new_above: bool,
+        inherit_rtl: bool,
         me: Option<Id>,
         prev_toolbar: Option<(Id, Rect)>,
         editing: &mut Option<EditState>,
@@ -4784,7 +4847,7 @@ impl RustCord {
                     // Discord's header line is 22 px: the text follows 2 px sooner.
                     ui.add_space(-2.0);
                 }
-                thread_card = self.message_body(ui, m, color, forced, editing, actions);
+                thread_card = self.message_body(ui, m, color, forced, inherit_rtl, editing, actions);
             });
         });
         // Discord's spine down into the thread's card: from where the
@@ -5014,12 +5077,14 @@ impl RustCord {
     /// A message's content and accessories; the card of a thread started
     /// from it comes back with where the accessories begin, for the spine
     /// joining it to the avatar column.
+    #[allow(clippy::too_many_arguments)]
     fn message_body(
         &self,
         ui: &mut Ui,
         m: &Message,
         color: Color32,
         forced: bool,
+        inherit_rtl: bool,
         editing: &mut Option<EditState>,
         actions: &mut Vec<UiAction>,
     ) -> Option<(f32, Rect)> {
@@ -5117,13 +5182,18 @@ impl RustCord {
                 // "(edited)" goes at the end of the text, when it ends in a line of text.
                 self.edited_suffix.set(m.edited_timestamp.is_some());
                 let fake_text = fake.as_mut().and_then(|f| f.text.take());
-                match translation {
+                let render_body = |ui: &mut Ui| match translation {
                     // The Translate plugin's translation, in the text's place.
                     Some((crate::translate::State::Done { text, .. }, false)) => self.render_markdown(ui, m, text, color, forced, actions),
                     _ => {
                         *self.fake_nitro_text.borrow_mut() = fake_text;
                         self.render_markdown(ui, m, &m.content, color, forced, actions);
                     }
+                };
+                if inherit_rtl {
+                    ui.with_layout(egui::Layout::top_down(Align::RIGHT), render_body);
+                } else {
+                    render_body(ui);
                 }
                 edited_shown = m.edited_timestamp.is_some() && !self.edited_suffix.take();
             }
