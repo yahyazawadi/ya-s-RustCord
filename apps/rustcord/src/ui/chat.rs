@@ -5379,7 +5379,17 @@ impl RustCord {
         let on_bar = m.id == m.channel_id && self.is_post(m.channel_id);
         if !m.reactions.is_empty() && reactions_shown && !on_bar {
             ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
+            let align_right = match self.prefs.reaction_alignment {
+                crate::features::ReactionAlignment::AlwaysLeft => false,
+                crate::features::ReactionAlignment::AlwaysRight => true,
+                crate::features::ReactionAlignment::RightOnRtl => text_dir(&m.content).unwrap_or(inherit_rtl),
+            };
+            let layout = if align_right {
+                egui::Layout::right_to_left(egui::Align::Min).with_main_wrap(true)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true)
+            };
+            ui.with_layout(layout, |ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 // As Discord: a reaction's Super Reactions get their own
                 // chip, before the plain ones.
@@ -5408,11 +5418,16 @@ impl RustCord {
                     let (r, b) = ui.allocate_exact_size(vec2(26.0, 30.0), Sense::click());
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(16.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
                     if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Add Reaction")).clicked() {
-                        actions.push(UiAction::OpenPicker { channel: m.channel_id, msg: m.id, pos: r.right_top() });
+                        actions.push(UiAction::OpenPicker { channel: m.channel_id, msg: m.id, pos: if align_right { r.left_top() } else { r.right_top() } });
                     }
                 }
                 let row = ui.min_rect();
-                ui.ctx().data_mut(|d| d.insert_temp(row_id, Rect::from_min_max(row.min, pos2(row.right() + 30.0, row.bottom()))));
+                let hover_rect = if align_right {
+                    Rect::from_min_max(pos2(row.left() - 30.0, row.top()), row.max)
+                } else {
+                    Rect::from_min_max(row.min, pos2(row.right() + 30.0, row.bottom()))
+                };
+                ui.ctx().data_mut(|d| d.insert_temp(row_id, hover_rect));
             });
         }
 
