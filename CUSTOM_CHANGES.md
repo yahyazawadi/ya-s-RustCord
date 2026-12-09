@@ -25,6 +25,9 @@ Customizations on top of [VRonGitHub/RustCord](https://github.com/VRonGitHub/Rus
 - **Word-Aware History**: Added per-channel `DraftUndoHistory` in the message composer that snapshots on word boundaries, delete/type transitions, pastes, and `0.6s` pauses.
 - **Shortcuts**: Supports `Ctrl + Z` (undo) and `Ctrl + Y` / `Ctrl + Shift + Z` (redo).
 
+### 4. Voice Messages (`voice-message.ogg`)
+- **Ogg Opus Playback & Seeking**: Cherry-picked upstream PR [#261](https://github.com/VRonGitHub/RustCord/pull/261) (`kaczzabp:feat/voice-messages`) so `.ogg` Opus voice messages decode natively, render with an interactive waveform player, and support click-to-seek.
+
 ## Rebasing onto Upstream
 ```powershell
 git fetch upstream
