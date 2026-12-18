@@ -553,8 +553,6 @@ pub struct LocalPrefs {
     pub hide_server_list: bool,
     /// Hide the channel list sidebar independently of the server list.
     pub hide_channel_list: bool,
-    /// Remember whether the right-side member list is open across restarts.
-    pub show_members: bool,
     /// Where message reaction pills are placed (always left, always right, or right on RTL messages only).
     pub reaction_alignment: ReactionAlignment,
     /// Your Discord "Play sticker animations" setting as last seen (0 always,

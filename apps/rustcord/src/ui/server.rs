@@ -91,13 +91,16 @@ impl RustCord {
                     .show(ui, |ui| {
                         ui.set_width(MENU_W - 2.0 - 16.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        // glyph, label, danger?, checkbox state; true when clicked
-                        let row = |ui: &mut Ui, glyph: &'static str, label: &str, danger: bool, check: Option<bool>| -> bool {
+                        // glyph, label, danger?, checkbox state; returns Response
+                        let row_resp = |ui: &mut Ui, glyph: &'static str, label: &str, danger: bool, check: Option<bool>| -> egui::Response {
                             let resp = super::ctx_row(ui, &t, Some(glyph), label, check.map(|_| super::CTX_CONTROL), danger, true);
                             if let Some(on) = check {
                                 super::guild_menu::paint_check(ui, &t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), on);
                             }
-                            resp.clicked()
+                            resp
+                        };
+                        let row = |ui: &mut Ui, glyph: &'static str, label: &str, danger: bool, check: Option<bool>| -> bool {
+                            row_resp(ui, glyph, label, danger, check).clicked()
                         };
                         let sep = |ui: &mut Ui| super::ctx_separator(ui, &t);
                         let mut pick = |on: bool, act: GuildAct| {
