@@ -115,6 +115,9 @@ impl Updater {
     /// Start checking in the background (see the module's notes). None for
     /// a development build that wasn't installed.
     pub fn start(ctx: &eframe::egui::Context) -> Option<Self> {
+        // Auto-updater disabled on custom build so GitHub releases never overwrite it.
+        let _ = ctx;
+        return None;
         // Dev aid (`RUSTCORD_DEV_UPDATE_FROM=<version>`): a development build
         // acts as the installed copy at that version, checking right away,
         // so an update can be tried from start to end. On Windows it goes to
