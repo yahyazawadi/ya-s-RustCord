@@ -776,6 +776,8 @@ pub struct RustCord {
     decompress: crate::decompress::Tracker,
     /// Server Settings was on screen last frame (for `decompress`).
     pub server_settings_shown: bool,
+    /// Discord URL passed on launch (or before gateway came online) to open once connected.
+    pending_url: Option<String>,
 }
 
 /// What `main` starts before the window exists: the saved accounts are read
@@ -810,7 +812,7 @@ pub fn now_ms() -> u64 {
 }
 
 impl RustCord {
-    pub fn new(cc: &eframe::CreationContext, demo: bool, backend: Backend, launch: Launch) -> Self {
+    pub fn new(cc: &eframe::CreationContext, demo: bool, backend: Backend, launch: Launch, initial_url: Option<String>) -> Self {
         crate::diagnostics::trim_after_graphics_setup();
         backend.attach(cc.egui_ctx.clone());
         egui_extras::install_image_loaders(&cc.egui_ctx);
@@ -1158,6 +1160,7 @@ impl RustCord {
             profile_more: None,
             remove_friend: None,
             profile_invites: Vec::new(),
+            pending_url: initial_url,
         };
 
         app.restore_theme();
@@ -1519,6 +1522,14 @@ impl RustCord {
                         self.settings_open = false;
                         self.select_guild(guild);
                         self.select_channel(Some(channel));
+                    }
+                }
+                TrayAction::OpenUrl(url) => {
+                    self.show_window(ctx);
+                    if self.conn == ConnState::Online {
+                        self.open_discord_url(&url);
+                    } else {
+                        self.pending_url = Some(url);
                     }
                 }
                 TrayAction::Quit => self.quit(ctx),
@@ -1889,7 +1900,7 @@ impl RustCord {
                 }
                 GatewayEvent::Connected => {
                     log::info!("gateway: connected");
-                    self.conn = ConnState::Online
+                    self.conn = ConnState::Online;
                 }
                 GatewayEvent::Disconnected { reason } => {
                     log::warn!("gateway: disconnected: {reason}");
@@ -2489,6 +2500,9 @@ impl RustCord {
                 self.dev_view_after_ready();
                 self.warm_up();
                 self.voice_after_ready();
+                if let Some(url) = self.pending_url.take() {
+                    self.open_discord_url(&url);
+                }
                 // Your own card (account menu, popouts) opens complete.
                 if let (Some(me), false) = (self.store.me_id(), self.demo) {
                     self.want_profile(me, None);
@@ -6070,4 +6084,114 @@ pub(crate) fn as_discord_spells(mut emoji: ReactionEmoji) -> ReactionEmoji {
         }
     }
     emoji
+}
+
+impl RustCord {
+    pub fn open_discord_url(&mut self, raw: &str) {
+        log::info!("deep-link: opening {raw}");
+        let Some(target) = parse_discord_url(raw) else {
+            return;
+        };
+        self.settings_open = false;
+        match target {
+            DiscordUrl::Home => {
+                self.select_guild(None);
+            }
+            DiscordUrl::Guild(guild) => {
+                if self.store.guilds.contains_key(&guild) {
+                    self.select_guild(Some(guild));
+                } else {
+                    self.toast("Couldn't find that server.", true);
+                }
+            }
+            DiscordUrl::Channel { guild, channel, message } => {
+                if self.store.channels.contains_key(&channel) {
+                    self.select_guild(guild);
+                    self.select_channel(Some(channel));
+                    if let Some(msg) = message {
+                        self.jump_to_message(channel, msg, 0);
+                    }
+                } else {
+                    self.toast("Couldn't find that channel.", true);
+                }
+            }
+            DiscordUrl::User(user_id) => {
+                if let Some(u) = self.store.users.get(&user_id).cloned() {
+                    let pos = egui::Pos2::new(self.ctx.screen_rect().center().x - 150.0, 60.0);
+                    self.open_profile(u, None, pos);
+                } else {
+                    self.toast("Couldn't find that user.", true);
+                }
+            }
+            DiscordUrl::Invite(url) => {
+                self.add_server = Some(crate::ui::add_server::AddServer::join_invite(url));
+            }
+        }
+    }
+}
+
+enum DiscordUrl {
+    Home,
+    Guild(Id),
+    Channel { guild: Option<Id>, channel: Id, message: Option<Id> },
+    User(Id),
+    Invite(String),
+}
+
+pub fn is_discord_url(raw: &str) -> bool {
+    parse_discord_url(raw).is_some()
+}
+
+fn parse_discord_url(raw: &str) -> Option<DiscordUrl> {
+    let trimmed = raw.trim().split(['?', '#']).next()?.trim_end_matches('/');
+    let (host, path) = if let Some(rest) = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://")) {
+        let (h, p) = rest.split_once('/')?;
+        (h.to_ascii_lowercase(), p)
+    } else if let Some(rest) = trimmed.strip_prefix("discord://") {
+        let rest = rest.strip_prefix("-/").or_else(|| rest.strip_prefix("discord.com/")).unwrap_or(rest);
+        ("discord.com".to_string(), rest)
+    } else {
+        return None;
+    };
+
+    if host == "discord.gg" {
+        return (!path.is_empty()).then(|| DiscordUrl::Invite(raw.trim().to_owned()));
+    }
+    let is_discord_host = matches!(
+        host.as_str(),
+        "discord.com" | "www.discord.com" | "ptb.discord.com" | "canary.discord.com"
+            | "discordapp.com" | "www.discordapp.com" | "ptb.discordapp.com" | "canary.discordapp.com"
+    );
+    if !is_discord_host {
+        return None;
+    }
+
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.first().copied() == Some("invite") && parts.len() >= 2 {
+        return Some(DiscordUrl::Invite(raw.trim().to_owned()));
+    }
+    if parts.first().copied() == Some("users") && parts.len() >= 2 {
+        let user_id = Id(parts[1].parse().ok()?);
+        return Some(DiscordUrl::User(user_id));
+    }
+    if parts.first().copied() == Some("channels") {
+        if parts.len() == 2 {
+            if parts[1] == "@me" {
+                return Some(DiscordUrl::Home);
+            }
+            let guild = Id(parts[1].parse().ok()?);
+            return Some(DiscordUrl::Guild(guild));
+        }
+        if parts.len() >= 3 {
+            let guild = if parts[1] == "@me" {
+                None
+            } else {
+                Some(Id(parts[1].parse().ok()?))
+            };
+            let channel = Id(parts[2].parse().ok()?);
+            let message = parts.get(3).and_then(|s| s.parse().ok()).map(Id);
+            return Some(DiscordUrl::Channel { guild, channel, message });
+        }
+    }
+    None
 }

@@ -282,6 +282,10 @@ impl AddServer {
         Self { step, ..Self::new() }
     }
 
+    pub fn join_invite(invite: String) -> Self {
+        Self { step: Step::Join, invite, ..Self::new() }
+    }
+
     /// True once per page: its text field takes the keyboard as it opens.
     fn take_keyboard(&mut self) -> bool {
         let first = self.keyboard != Some(self.step);

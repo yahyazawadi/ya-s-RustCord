@@ -15,7 +15,7 @@ use discord::model::Id;
 #[cfg(not(any(windows, target_os = "linux")))]
 use std::sync::mpsc::Receiver;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     Open,
     About,
@@ -35,6 +35,8 @@ pub enum TrayAction {
     /// A RustCord notification was clicked: where it goes (None: nowhere,
     /// just the window).
     Notification(Option<NotificationTarget>),
+    /// Another RustCord launch handed off a Discord URL to open.
+    OpenUrl(String),
     /// Linux: the desktop started showing status notifier items again.
     #[cfg(target_os = "linux")]
     TrayUp,
@@ -74,7 +76,7 @@ pub struct Notification {
 }
 
 #[cfg(windows)]
-pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, send_url_to_running, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -112,6 +114,10 @@ pub fn clear_notifications() {}
 pub fn flash_taskbar(_: isize) {}
 #[cfg(not(windows))]
 pub fn set_tray_state(_: TrayState) {}
+#[cfg(not(windows))]
+pub fn send_url_to_running(_: &str) -> bool {
+    false
+}
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_badge(_: isize, _: Badge) {}
 /// (Elsewhere the badge has nothing to lose it.)
@@ -421,9 +427,18 @@ mod win {
     /// versions before this message answer 0 too: the launch replaces them.
     const SHOW_MESSAGE: &str = "RustCordShow";
     const CLASS: &str = "RustCordTrayWindow";
+    const WM_COPYDATA_MSG: u32 = 0x004A;
+    const COPYDATA_OPEN_URL: usize = 0x5243_5552;
     static QUIT: AtomicIsize = AtomicIsize::new(0);
     static SHOW: AtomicIsize = AtomicIsize::new(0);
     static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    #[repr(C)]
+    struct CopyDataStruct {
+        dw_data: usize,
+        cb_data: u32,
+        lp_data: *const u8,
+    }
     /// The window's extended style from before it went to the tray.
     static EX_STYLE: AtomicIsize = AtomicIsize::new(0);
 
@@ -506,6 +521,36 @@ mod win {
     /// as it quits).
     pub fn others_running() -> bool {
         !other_tray_windows().is_empty()
+    }
+
+    /// Hand off a Discord URL to an already-running RustCord instance.
+    pub fn send_url_to_running(url: &str) -> bool {
+        if url.is_empty() || url.len() > 4096 {
+            return false;
+        }
+        let cds = CopyDataStruct {
+            dw_data: COPYDATA_OPEN_URL,
+            cb_data: url.len() as u32,
+            lp_data: url.as_ptr(),
+        };
+        for (window, _) in other_tray_windows() {
+            let mut answer = 0;
+            let ok = unsafe {
+                SendMessageTimeoutW(
+                    window,
+                    WM_COPYDATA_MSG,
+                    0,
+                    &cds as *const CopyDataStruct as LPARAM,
+                    SMTO_ABORTIFHUNG,
+                    1500,
+                    &mut answer,
+                )
+            };
+            if ok != 0 && answer == 1 {
+                return true;
+            }
+        }
+        false
     }
 
     /// Take the icon away (before exiting, so no "ghost" icon stays behind).
@@ -1595,6 +1640,20 @@ mod win {
                     ID_RESTART => send(TrayAction::Restart),
                     ID_QUIT => send(TrayAction::Quit),
                     _ => {}
+                }
+                0
+            }
+            WM_COPYDATA_MSG => {
+                let cds = lparam as *const CopyDataStruct;
+                if !cds.is_null() {
+                    let cds = &*cds;
+                    if cds.dw_data == COPYDATA_OPEN_URL && cds.cb_data > 0 && cds.cb_data <= 4096 && !cds.lp_data.is_null() {
+                        let bytes = std::slice::from_raw_parts(cds.lp_data, cds.cb_data as usize);
+                        if let Ok(url) = std::str::from_utf8(bytes) {
+                            send(TrayAction::OpenUrl(url.to_owned()));
+                            return 1;
+                        }
+                    }
                 }
                 0
             }
