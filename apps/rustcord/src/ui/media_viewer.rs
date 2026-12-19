@@ -124,6 +124,32 @@ fn elided(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32) -
 }
 
 impl RustCord {
+    /// Finds the nearest loaded message in `ch` before or after `msg` that has
+    /// non-GIF, non-spoiler image attachments, so Left/Right can browse across messages.
+    fn adjacent_channel_media(&self, ch: discord::model::Id, msg: discord::model::Id, forward: bool) -> Option<crate::features::Viewer> {
+        let list = &self.store.messages.get(&ch)?.list;
+        let pos = list.iter().position(|m| m.id == msg)?;
+        let indices: Box<dyn Iterator<Item = usize>> = if forward {
+            Box::new((pos + 1)..list.len())
+        } else {
+            Box::new((0..pos).rev())
+        };
+        for i in indices {
+            let m = &list[i];
+            let items: Vec<MediaView> = m
+                .attachments
+                .iter()
+                .filter(|a| a.is_image() && !super::chat::is_gif_attachment(a) && !a.filename.starts_with("SPOILER_"))
+                .map(super::chat::attachment_view)
+                .collect();
+            if !items.is_empty() {
+                let index = if forward { 0 } else { items.len() - 1 };
+                return Some(crate::features::Viewer { items, index, from: Some((ch, m.id)) });
+            }
+        }
+        None
+    }
+
     pub fn media_viewer_ui(&mut self, ctx: &egui::Context) {
         let Some(mut viewer) = self.viewer.take() else { return };
         let count = viewer.items.len();
@@ -142,8 +168,14 @@ impl RustCord {
         let (esc, back, ahead) = ctx.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
         let mut close = false;
         let mut go: Option<usize> = None;
+        let mut jump: Option<crate::features::Viewer> = None;
         let mut tool: Option<Tool> = None;
         let mut more_button = Rect::NOTHING;
+        // Look ahead/behind across loaded channel messages only at message boundaries.
+        let prev_msg = viewer.from.filter(|_| viewer.index == 0).and_then(|(ch, msg)| self.adjacent_channel_media(ch, msg, false));
+        let next_msg = viewer.from.filter(|_| viewer.index + 1 == count).and_then(|(ch, msg)| self.adjacent_channel_media(ch, msg, true));
+        let has_prev = viewer.index > 0 || prev_msg.is_some();
+        let has_next = viewer.index + 1 < count || next_msg.is_some();
         // The message the pictures are from: its author and time at the top, Forward.
         let source = viewer.from.and_then(|(ch, msg)| self.store.message(ch, msg)).cloned();
         let http = v.link.starts_with("https://") || v.link.starts_with("http://");
@@ -271,15 +303,24 @@ impl RustCord {
             let close_rect = Rect::from_min_size(pos2(grid.right() - 40.0, grid.top()), vec2(40.0, 40.0));
             close |= round_button(ui, close_rect, egui::Id::new("media_viewer_close"), icon::CLOSE, "Close").clicked();
 
-            // More than one picture: Previous / Next (going round), and the strip.
+            // Previous / Next arrows: step within the message first, then across loaded channel images.
+            let y = grid.center().y - 20.0;
+            if has_prev && round_button(ui, Rect::from_min_size(pos2(grid.left(), y), vec2(40.0, 40.0)), egui::Id::new("media_viewer_prev"), icon::ARROW_LEFT, "Previous").clicked() {
+                if viewer.index > 0 {
+                    go = Some(viewer.index - 1);
+                } else {
+                    jump = prev_msg.clone();
+                }
+            }
+            if has_next && round_button(ui, Rect::from_min_size(pos2(grid.right() - 40.0, y), vec2(40.0, 40.0)), egui::Id::new("media_viewer_next"), icon::ARROW_RIGHT, "Next").clicked() {
+                if viewer.index + 1 < count {
+                    go = Some(viewer.index + 1);
+                } else {
+                    jump = next_msg.clone();
+                }
+            }
+            // Thumbnail strip stays scoped to the current message.
             if count > 1 {
-                let y = grid.center().y - 20.0;
-                if round_button(ui, Rect::from_min_size(pos2(grid.left(), y), vec2(40.0, 40.0)), egui::Id::new("media_viewer_prev"), icon::ARROW_LEFT, "Previous").clicked() {
-                    go = Some((viewer.index + count - 1) % count);
-                }
-                if round_button(ui, Rect::from_min_size(pos2(grid.right() - 40.0, y), vec2(40.0, 40.0)), egui::Id::new("media_viewer_next"), icon::ARROW_RIGHT, "Next").clicked() {
-                    go = Some((viewer.index + 1) % count);
-                }
                 // 40 px thumbnails 2 px apart, 8 px corners at the strip's ends.
                 let width = count as f32 * 42.0 - 2.0;
                 let left = (grid.center().x - width / 2.0).max(grid.left() + 52.0);
@@ -319,11 +360,19 @@ impl RustCord {
                 close = true;
             }
         }
-        if count > 1 && more.is_none() {
-            if back {
-                go = Some((viewer.index + count - 1) % count);
-            } else if ahead {
-                go = Some((viewer.index + 1) % count);
+        if more.is_none() {
+            if back && has_prev {
+                if viewer.index > 0 {
+                    go = Some(viewer.index - 1);
+                } else {
+                    jump = prev_msg;
+                }
+            } else if ahead && has_next {
+                if viewer.index + 1 < count {
+                    go = Some(viewer.index + 1);
+                } else {
+                    jump = next_msg;
+                }
             }
         }
 
@@ -408,7 +457,11 @@ impl RustCord {
             }
         }
 
-        if let Some(i) = go {
+        if let Some(next) = jump {
+            viewer = next;
+            zoom = 0.0;
+            more = None;
+        } else if let Some(i) = go {
             viewer.index = i;
             zoom = 0.0;
             more = None;

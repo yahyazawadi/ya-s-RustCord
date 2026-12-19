@@ -892,7 +892,7 @@ fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
 }
 
 /// The viewer for an image attachment, at a size that fits a big window.
-fn attachment_view(a: &Attachment) -> crate::features::MediaView {
+pub(super) fn attachment_view(a: &Attachment) -> crate::features::MediaView {
     let natural = (a.width.unwrap_or(1200) as f32, a.height.unwrap_or(800) as f32);
     let (vw, vh) = fit(natural.0, natural.1, 1600.0, 1000.0);
     let image = if is_gif_attachment(a) { a.url.clone() } else { picture_url(a, vw, vh) };
@@ -919,7 +919,7 @@ fn cover(w: f32, h: f32, cell: egui::Vec2) -> (f32, f32) {
     (w * scale, h * scale)
 }
 
-fn is_gif_attachment(a: &Attachment) -> bool {
+pub(super) fn is_gif_attachment(a: &Attachment) -> bool {
     a.content_type.as_deref() == Some("image/gif") || a.filename.to_ascii_lowercase().ends_with(".gif")
 }
 
