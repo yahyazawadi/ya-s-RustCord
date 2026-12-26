@@ -23,7 +23,7 @@ use crate::store::{ChannelRow, Store};
 use crate::style::{bold, bold_font, icon, icon_font, overlay, Theme};
 use chrono::{DateTime, Local, Utc};
 use discord::model::{channel_kind, Id, Message};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Frame, Key, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Frame, Key, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, TextEdit, Ui};
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -570,7 +570,7 @@ impl RustCord {
     fn unread_cards(&self) -> Vec<UnreadCard> {
         let collapsed: HashSet<Id> = self.account_proto.inbox_collapsed().into_iter().map(|(_, c)| c).collect();
         let mut out = Vec::new();
-        for dm in self.store.dm_list() {
+        for dm in self.store.dm_list().iter().copied() {
             self.unread_card(&mut out, None, dm, &collapsed);
         }
         let mut guilds: Vec<Id> = self.store.folders.iter().flat_map(|f| f.guild_ids.iter().copied()).filter(|g| self.store.guilds.contains_key(g)).collect();
@@ -759,7 +759,7 @@ impl RustCord {
                         x -= 32.0;
                         let r = Rect::from_min_size(pos2(x, mid - 16.0), vec2(32.0, 32.0));
                         x -= 8.0;
-                        let resp = ui.put(r, |ui: &mut Ui| icon_button(ui, &t, glyph.unwrap_or(""), Size::Sm, tip)).on_hover_text(crate::i18n::tr(tip));
+                        let resp = super::put_over(ui, r, |ui: &mut Ui| icon_button(ui, &t, glyph.unwrap_or(""), Size::Sm, tip)).on_hover_text(crate::i18n::tr(tip));
                         (resp, r)
                     };
                     let (fr, rr) = button(ui, Some(icon::FRIENDS), "View Friend Requests");
@@ -802,7 +802,7 @@ impl RustCord {
                         }
                     }
                     ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
-                    let out = ScrollArea::vertical().id_salt(("inbox_scroll", tab_index(tab))).max_height(512.0).min_scrolled_height(512.0).auto_shrink([false, false]).show(ui, |ui| {
+                    let out = crate::ui::scroll::vertical().id_salt(("inbox_scroll", tab_index(tab))).max_height(512.0).min_scrolled_height(512.0).auto_shrink([false, false]).show(ui, |ui| {
                         Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 16.0, bottom: 0.0 }).show(ui, |ui| {
                             ui.set_width(528.0);
                             match tab {
@@ -1132,7 +1132,7 @@ impl RustCord {
         }
         for (i, (glyph, tip)) in buttons.iter().enumerate() {
             let r = Rect::from_min_size(pos2(h.right() - 12.0 - (buttons.len() - i) as f32 * 40.0 + 8.0, h.center().y - 16.0), vec2(32.0, 32.0));
-            let resp = ui.put(r, |ui: &mut Ui| card_button(ui, t, glyph, tip));
+            let resp = super::put_over(ui, r, |ui: &mut Ui| card_button(ui, t, glyph, tip));
             if glyph.is_empty() {
                 paint_double_check(ui.painter(), r.center(), if resp.hovered() { t.interactive_hover } else { t.interactive_normal });
             }
@@ -1370,7 +1370,7 @@ impl RustCord {
                     let text = if reminder { "A message you set a reminder for could not be found." } else { "A message you bookmarked could not be found." };
                     ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(text), bold_font(14.0), t.header_primary);
                     let b = Rect::from_min_size(pos2(r.right() - 44.0, r.center().y - 16.0), vec2(32.0, 32.0));
-                    if ui.put(b, |ui: &mut Ui| card_button(ui, t, icon::CLOSE, if reminder { "Remove Reminder" } else { "Remove Bookmark" })).clicked() {
+                    if super::put_over(ui, b, |ui: &mut Ui| card_button(ui, t, icon::CLOSE, if reminder { "Remove Reminder" } else { "Remove Bookmark" })).clicked() {
                         todo.push(Do::Unsave(s.channel_id, s.message_id));
                     }
                 }
@@ -1488,7 +1488,7 @@ impl RustCord {
                 if start {
                     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
                     let p = ui.painter_at(row);
-                    let name = p.text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, self.author_name(m), crate::style::medium(16.0), self.name_color(m));
+                    let name = super::role_style::paint_text(&p, pos2(row.left(), row.center().y), Align2::LEFT_CENTER, self.author_name(m), crate::style::medium(16.0), self.name_color(m), self.name_gradient(m), false);
                     p.text(pos2(name.right() + 4.0, row.center().y + 1.0), Align2::LEFT_CENTER, format_timestamp(&m.timestamp), crate::style::medium(12.0), t.text_muted);
                 }
                 if !m.content.is_empty() {
@@ -1505,7 +1505,7 @@ impl RustCord {
             return false;
         }
         let row = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-        let hovered = ui.rect_contains_pointer(row);
+        let hovered = eframe::pointer_over(ui, row);
         if hovered {
             ui.painter().rect_filled(row, 0.0, crate::style::rgba(0, 0, 0, 20));
             let g = ui.painter().layout_no_wrap(crate::i18n::tr("Jump").to_string(), crate::style::medium(12.0), t.header_primary);

@@ -105,16 +105,16 @@ fn button_width(ui: &Ui, label: &str) -> f32 {
 }
 
 /// A server's icon (or its initials) in a rounded square.
-fn guild_icon(ui: &Ui, t: &Theme, rect: Rect, guild: Id, icon: Option<&str>, name: &str, rounding: f32) {
+pub(super) fn guild_icon(ui: &Ui, t: &Theme, rect: Rect, guild: Id, icon: Option<&str>, name: &str, rounding: f32) {
     match icon {
         Some(h) => {
             let ext = if h.starts_with("a_") { "gif" } else { "png" };
             let url = format!("https://cdn.discordapp.com/icons/{guild}/{h}.{ext}?size=128");
-            egui::Image::new(super::anim(&url)).rounding(rounding).paint_at(ui, rect);
+            egui::Image::new(super::chat_anim(ui, rect, &url)).rounding(rounding).paint_at(ui, rect);
         }
         None => {
             ui.painter().rect_filled(rect, rounding, t.accent);
-            let g = text(ui, super::acronym(name), FontId::proportional((rect.height() * 0.32).max(12.0)), Color32::WHITE, f32::INFINITY);
+            let g = text(ui, super::acronym(name), FontId::proportional((rect.height() * 0.32).max(rect.height().min(24.0) * 0.5)), Color32::WHITE, f32::INFINITY);
             ui.painter().with_clip_rect(rect).galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
         }
     }
@@ -184,12 +184,19 @@ fn established(guild: Id) -> String {
         .unwrap_or_default()
 }
 
+/// What a join Discord's checks stopped says instead of its "Unknown
+/// Message": the invite is fine, so another one won't help.
+pub(super) fn stopped_join() -> &'static str {
+    crate::i18n::tr("Discord stopped your account from joining. The invite isn't the problem.")
+}
+
 /// What Discord's error card and the window say about a join that failed
 /// (web's `g3`): a title and a line, by error code.
 fn join_error(code: Option<u64>, nitro: bool) -> Option<(String, &'static str)> {
     match code {
         Some(invites::TOO_MANY_USER_GUILDS) => Some((crate::i18n::trf("You are at the {quantity} server limit.", &[("quantity", &if nitro { 200 } else { 100 })]), crate::i18n::tr("You must leave a server first to join."))),
         Some(invites::GUILD_AT_CAPACITY) => Some((crate::i18n::tr("This server is currently full.").to_string(), crate::i18n::tr("Please try again later."))),
+        Some(invites::UNKNOWN_MESSAGE) => Some((crate::i18n::tr("Unable to accept invite").to_string(), stopped_join())),
         _ => None,
     }
 }
@@ -396,6 +403,7 @@ impl RustCord {
                     w.error = Some(match code {
                         Some(invites::TOO_MANY_USER_GUILDS) => crate::i18n::tr("You must leave a server first to join.").to_string(),
                         Some(invites::GUILD_AT_CAPACITY) => crate::i18n::tr("This server is currently full. Please try again later.").to_string(),
+                        Some(invites::UNKNOWN_MESSAGE) => stopped_join().to_string(),
                         _ => crate::i18n::tr("Unable to accept invite").to_string(),
                     });
                 }
@@ -500,7 +508,7 @@ impl RustCord {
         egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), banner.size())).rounding(top).paint_at(ui, banner);
         if has("DISCOVERABLE") {
             if let Some(url) = p.banner_url() {
-                super::paint_cover(ui, banner, &url, top);
+                super::paint_cover(ui, banner, &super::chat_anim(ui, banner, &url), top);
             }
         }
         // Icon: 64 px in a 70 px frame of the card's colour, over the edge.
@@ -697,8 +705,8 @@ impl RustCord {
         super::paint_avatar(ui, Rect::from_min_size(pos2(x, row), vec2(56.0, 56.0)), Some(u.avatar_or_default(128)), &u.username);
         let info_x = x + 56.0 + 16.0;
         let info_w = rect.right() - 16.0 - bw - 16.0 - info_x;
-        ui.painter().galley(pos2(info_x, row + 8.0), line(ui, u.display_name().to_string(), bold_font(16.0), t.header_primary, info_w), t.header_primary);
-        ui.painter().galley(pos2(info_x, row + 30.0), line(ui, u.username.clone(), FontId::proportional(14.0), t.interactive_normal, info_w), t.interactive_normal);
+        ui.painter().galley(pos2(info_x, row + 8.0), line(ui, crate::streamer::name(u), bold_font(16.0), t.header_primary, info_w), t.header_primary);
+        ui.painter().galley(pos2(info_x, row + 30.0), line(ui, crate::streamer::username(u), FontId::proportional(14.0), t.interactive_normal, info_w), t.interactive_normal);
         let b = Rect::from_min_size(pos2(rect.right() - 16.0 - bw, row + 8.0), vec2(bw, 40.0));
         let busy = self.invites.joining.contains(key);
         if button(ui, t, b, egui::Id::new(("invite_card_button", m.id, key)), crate::i18n::tr(label), look, enabled, busy).clicked() {

@@ -15,7 +15,7 @@ use crate::backend::Command;
 use crate::captcha_view::Challenge;
 use crate::style::{icon, icon_font, overlay, rgb, Theme};
 use discord::model::{AvatarDecoration, Collectibles, DisplayNameStyle, Id, Nameplate, PrimaryGuild, ProfileCollectible, ProfileEffectRef, ProfileMeta, User, UserProfile};
-use eframe::egui::{self, color_picker, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke, Ui};
+use eframe::egui::{self, color_picker, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense, Stroke, Ui};
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -343,7 +343,7 @@ fn plate_of(c: &Cosmetic) -> Nameplate {
 
 /// Someone wearing nameplate `c` (what the nameplate painter draws from).
 fn wearing(c: &Cosmetic) -> User {
-    User { collectibles: Some(Collectibles { nameplate: Some(plate_of(c)) }), ..Default::default() }
+    User { collectibles: Some(Box::new(Collectibles { nameplate: Some(plate_of(c)) })), ..Default::default() }
 }
 
 /// What your profile (or your profile in `guild`) says now.
@@ -390,8 +390,8 @@ fn extension(hash: &str) -> &'static str {
 fn preview(me: &User, profile: &UserProfile, guild: Option<Id>, d: &Draft, tag: Option<PrimaryGuild>) -> (UserProfile, Option<String>, String) {
     let mut p = profile.clone();
     let mut user = if p.user.username.is_empty() { me.clone() } else { std::mem::take(&mut p.user) };
-    user.primary_guild = tag.clone();
-    user.clan = tag;
+    user.primary_guild = tag.map(Box::new);
+    user.clan = user.primary_guild.clone();
     user.collectibles = me.collectibles.clone();
     user.avatar_decoration_data = match (&d.decoration, guild) {
         (Some(c), _) => Some(AvatarDecoration { asset: c.asset.clone(), sku_id: Some(c.sku) }),
@@ -400,7 +400,7 @@ fn preview(me: &User, profile: &UserProfile, guild: Option<Id>, d: &Draft, tag: 
         (None, None) => None,
     };
     if guild.is_none() {
-        user.collectibles = Some(Collectibles { nameplate: d.nameplate.as_ref().map(plate_of) });
+        user.collectibles = Some(Box::new(Collectibles { nameplate: d.nameplate.as_ref().map(plate_of) }));
     }
     let name = (!d.name.trim().is_empty()).then(|| d.name.trim().to_string());
     match guild {
@@ -802,6 +802,12 @@ impl RustCord {
             Ok(_) => {}
             Err(e) => {
                 self.profile_editor.failed = true;
+                // What was in it (the names of the fields, not what they
+                // say): a refusal alone doesn't tell which part Discord minds.
+                if let Some(Step::Patch { path, body, .. }) = &self.profile_editor.sending {
+                    let fields: Vec<&str> = body.as_object().into_iter().flat_map(|b| b.keys().map(String::as_str)).collect();
+                    log::warn!("profile: {path} refused, with {}: {e}", fields.join(", "));
+                }
                 self.toast(crate::i18n::trf("Couldn't save your profile: {e}", &[("e", &e)]), true);
             }
         }
@@ -1032,7 +1038,7 @@ impl RustCord {
         let was_set = d.style.is_some();
         let mut style = d.style.take().unwrap_or_else(|| DisplayNameStyle { font_id: 11, effect_id: 1, colors: vec![BRAND] });
         let mut changed = false;
-        ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        crate::ui::scroll::vertical().max_height(360.0).show(ui, |ui| {
             ui.label(RichText::new(crate::i18n::tr("Font")).size(12.0).color(t.header_secondary));
             ui.horizontal_wrapped(|ui| {
                 for (id, name) in FONTS {
@@ -1090,7 +1096,7 @@ impl RustCord {
         };
         let mut pick: Option<Option<Cosmetic>> = None;
         let none = crate::i18n::tr("None");
-        ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+        crate::ui::scroll::vertical().max_height(300.0).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 let (r, resp) = tile(ui, size, none, worn.is_none());

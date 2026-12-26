@@ -40,13 +40,17 @@ fn media_url(m: &EmbedMedia) -> String {
 /// much again on the GPU, for a picture drawn 400 px (or 80 px) wide.
 /// GIFs keep their own file (so they play), as does anything not on the proxy.
 fn media_sized(ui: &Ui, m: &EmbedMedia, w: f32, h: f32) -> String {
+    media_sized_at(ui.ctx().pixels_per_point(), m, w, h)
+}
+
+/// [`media_sized`] at `ppp` pixels per point.
+fn media_sized_at(ppp: f32, m: &EmbedMedia, w: f32, h: f32) -> String {
     let url = media_url(m);
     let path = url.split(['?', '#']).next().unwrap_or(&url).to_ascii_lowercase();
     let proxied = url.starts_with("https://media.discordapp.net/") || (url.starts_with("https://images-ext-") && url.contains(".discordapp.net/"));
     if !proxied || path.ends_with(".gif") || url.contains("width=") {
         return url;
     }
-    let ppp = ui.ctx().pixels_per_point();
     let (pw, ph) = ((w * ppp).ceil().max(1.0) as u32, (h * ppp).ceil().max(1.0) as u32);
     // (Never bigger than the picture is.)
     if m.width.is_some_and(|nw| nw <= pw) && m.height.is_some_and(|nh| nh <= ph) {
@@ -198,6 +202,10 @@ fn play_pill(ui: &mut Ui, center: egui::Pos2, id: egui::Id, play: bool, external
 /// The pointer is on something that opens a provider's player: tell the app
 /// (with since when), so it can get the webview ready before the click.
 fn hint_player(ctx: &egui::Context) {
+    // (High Performance Mode: no webview until the click.)
+    if super::high_performance() {
+        return;
+    }
     let (id, pass, now) = (egui::Id::new("embed_view_warm"), ctx.cumulative_pass_nr(), ctx.input(|i| i.time));
     let since = ctx.data(|d| d.get_temp::<(u64, f64)>(id)).filter(|(p, _)| p + 1 >= pass).map_or(now, |(_, since)| since);
     ctx.data_mut(|d| d.insert_temp(id, (pass, since)));
@@ -215,7 +223,7 @@ fn icon_pt(c: egui::Pos2, size: f32, x: f32, y: f32) -> egui::Pos2 {
 
 /// Discord's play icon: a filled 15 × 18 triangle with soft corners, 1 px
 /// right of the middle of its 24 px box (the icon font only has an outline).
-fn play_triangle(painter: &egui::Painter, c: egui::Pos2, size: f32, color: Color32) {
+pub(super) fn play_triangle(painter: &egui::Painter, c: egui::Pos2, size: f32, color: Color32) {
     let corners = [icon_pt(c, size, 6.0, 3.0), icon_pt(c, size, 21.0, 12.0), icon_pt(c, size, 6.0, 21.0)];
     let r = 1.75 * size / 24.0;
     let mut points = Vec::with_capacity(15);
@@ -335,6 +343,13 @@ impl RustCord {
                 self.music_card(ui, m, idx, e, &parts, src, vec2(ui.available_width().min(max_w), height), bg, rounding, actions);
                 continue;
             }
+            if !e.components.is_empty() {
+                if cards {
+                    gap(ui);
+                    self.embed_components(ui, m, idx, e, hidden, can_suppress, actions);
+                }
+                continue;
+            }
             if parts.inline(e) {
                 gap(ui);
                 self.inline_media(ui, m, idx, e, &parts, hidden, sens, actions);
@@ -351,6 +366,51 @@ impl RustCord {
         }
         if shown > 0 && m.components.is_empty() && m.reactions.is_empty() {
             ui.add_space(2.0);
+        }
+    }
+
+    /// A link preview built from message components: the same card a bot's
+    /// Components V2 message has.
+    #[allow(clippy::too_many_arguments)]
+    fn embed_components(&self, ui: &mut Ui, m: &Message, idx: usize, e: &Embed, hidden: bool, can_suppress: bool, actions: &mut Vec<UiAction>) {
+        let mut local = Vec::new();
+        let r = ui.scope(|ui| {
+            for c in &e.components {
+                self.component_ui(ui, m, c, &mut local);
+            }
+        });
+        let r = r.response.rect;
+        if hidden {
+            self.embed_spoiler(ui, m, idx, r, 8.0, actions);
+            return;
+        }
+        actions.append(&mut local);
+        if can_suppress {
+            self.embed_suppress(ui, m, idx, r, actions);
+        }
+    }
+
+    /// A spoilered embed: covered until clicked (Discord blurs it).
+    fn embed_spoiler(&self, ui: &mut Ui, m: &Message, idx: usize, r: Rect, rounding: f32, actions: &mut Vec<UiAction>) {
+        let cover = ui.interact(r, ui.id().with(("embed_spoiler", m.id.0, idx)), Sense::click());
+        let (bg, bg_hover, _) = spoiler_colors(&self.theme);
+        ui.painter().rect_filled(r, rounding, if cover.hovered() { bg_hover } else { bg });
+        spoiler_tag(ui, r, cover.hovered());
+        if cover.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            actions.push(UiAction::Reveal(m.id, SPOILER_KEY + idx));
+        }
+    }
+
+    /// Discord's "remove all embeds" ✕, just right of the card while hovered.
+    fn embed_suppress(&self, ui: &mut Ui, m: &Message, idx: usize, r: Rect, actions: &mut Vec<UiAction>) {
+        let t = &self.theme;
+        let x = Rect::from_min_size(pos2(r.right(), r.top() - 2.0), vec2(20.0, 26.0));
+        if eframe::pointer_over(ui, r.union(x)) && self.context_menu.is_none() {
+            let b = ui.interact(x, ui.id().with(("embed_suppress", m.id.0, idx)), Sense::click());
+            ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(11.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
+            if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove all embeds")).clicked() {
+                actions.push(UiAction::SuppressEmbeds { channel: m.channel_id, msg: m.id });
+            }
         }
     }
 
@@ -397,13 +457,14 @@ impl RustCord {
             // to fetch and decode, for a picture the clip replaces a moment
             // later. It plays only if the clip can't.
             let video = e.video_url();
+            let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
             let url = match video.as_deref() {
-                Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::animating()).unwrap_or_else(|| still.clone()),
-                _ => super::animated_or_still(ui, e.gif_url().as_deref(), &still, vec2(w, h)),
+                Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
+                _ => super::animated_or_still(ui, rect, e.gif_url().as_deref(), &still),
             };
-            let r = ui.add(egui::Image::new(url).fit_to_exact_size(vec2(w, h)).rounding(8.0).sense(Sense::click()));
+            egui::Image::new(url).rounding(8.0).paint_at(ui, rect);
             super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
-            let (rect, id) = (r.rect, r.id);
+            let id = r.id;
             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 let image = e.gif_url().unwrap_or_else(|| still.clone());
                 let link = e.url.clone().unwrap_or_else(|| media.url.clone());
@@ -425,7 +486,7 @@ impl RustCord {
         let (w, h) = fit(dw, dh, max_w.min(ui.available_width()), max_h);
         let url = media_url(img);
         let shown = media_sized(ui, img, w, h);
-        let r = super::media_image(ui, super::anim(&shown), vec2(w, h), rounding, img.placeholder.as_deref());
+        let r = super::media_image(ui, &shown, vec2(w, h), rounding, img.placeholder.as_deref());
         super::note_media(ui, &r, &url, &img.url);
         let (rect, id) = (r.rect, r.id);
         if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -453,7 +514,7 @@ impl RustCord {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter().rect_filled(rect, rounding, Color32::BLACK);
         if self.embed_playing(key) {
-            self.report_player(ui, key, rect);
+            self.report_player(ui, key, rect, rounding);
             return;
         }
         if let Some(p) = &parts.poster {
@@ -476,30 +537,51 @@ impl RustCord {
 
     /// Tell the app where this frame's player box is (it moves the webview
     /// there after the frame), and whether anything is drawn over it.
-    fn report_player(&self, ui: &Ui, key: crate::embed_view::Key, rect: Rect) {
+    fn report_player(&self, ui: &Ui, key: crate::embed_view::Key, rect: Rect, rounding: f32) {
         let on_top = [rect.center(), rect.left_top() + vec2(2.0, 2.0), rect.right_bottom() - vec2(2.0, 2.0)]
             .iter()
             .all(|p| !ui.clip_rect().contains(*p) || ui.ctx().layer_id_at(*p).map_or(true, |l| l == ui.layer_id()));
-        let place = crate::app::PlayerPlace { key, rect, clip: ui.clip_rect(), on_top, pass: ui.ctx().cumulative_pass_nr() };
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("embed_view_place"), place));
+        let place = crate::app::PlayerPlace { key, rect, clip: ui.clip_rect(), on_top, rounding, pass: ui.ctx().cumulative_pass_nr() };
+        let id = egui::Id::new("embed_view_place");
+        // The same message can be in the search results and the chat: the box
+        // that shows keeps the player from one scrolled out of view.
+        let seen = |p: &crate::app::PlayerPlace| p.on_top && crate::embed_view::EmbedView::in_view(p.rect, p.clip);
+        let kept = ui.ctx().data(|d| d.get_temp::<crate::app::PlayerPlace>(id)).is_some_and(|p| p.pass == place.pass && p.key == key && seen(&p));
+        if !kept || seen(&place) {
+            ui.ctx().data_mut(|d| d.insert_temp(id, place));
+        }
     }
 
     /// A Spotify / Apple Music link: a card the size of the service's player
-    /// (cover, title, artist) that becomes the real player when clicked. The
-    /// player is only loaded on that click, so music links cost nothing until
-    /// you play one.
+    /// that becomes the real player when clicked. Spotify's is drawn as its
+    /// player looks (`spotify_card`); otherwise it shows the cover, title and
+    /// artist. The player is only loaded on that click.
     #[allow(clippy::too_many_arguments)]
     fn music_card(&self, ui: &mut Ui, m: &Message, idx: usize, e: &Embed, parts: &Parts, src: String, size: Vec2, bg: Color32, rounding: f32, actions: &mut Vec<UiAction>) {
         let key = (m.id, idx);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.painter().rect_filled(rect, rounding, bg);
         if self.embed_playing(key) {
-            self.report_player(ui, key, rect);
+            // Under the player, its smooth corners in its colours.
+            ui.painter().rect_filled(rect, rounding, self.spotify_card_background(&src).unwrap_or(bg));
+            self.report_player(ui, key, rect, rounding);
             return;
         }
+        ui.painter().rect_filled(rect, rounding, bg);
         if resp.hovered() {
             hint_player(ui.ctx());
+        }
+        if e.provider.as_ref().is_some_and(|p| p.name == "Spotify") {
+            let ppp = ui.ctx().pixels_per_point();
+            let cover = |w: f32| parts.thumbnail.or(parts.image).map(|c| media_sized_at(ppp, c, w, w));
+            if let Some((link, card_bg)) = self.spotify_player_card(ui, rect, key, e, &cover, &src, actions) {
+                match (link, &e.url) {
+                    (true, Some(url)) => actions.push(UiAction::OpenUrl(url.clone())),
+                    _ if resp.clicked() => actions.push(UiAction::PlayEmbed { key, channel: m.channel_id, src, bg: card_bg }),
+                    _ => {}
+                }
+                return;
+            }
         }
         let compact = size.y <= 100.0;
         let pad = if compact { 8.0 } else { 16.0 };
@@ -541,7 +623,7 @@ impl RustCord {
 
     /// Discord's video player box: poster and a round play button, then the
     /// playing picture with its controls (shown while hovered or paused).
-    pub(super) fn video_box(&self, ui: &mut Ui, url: &str, poster: Option<&str>, size: Vec2, rounding: f32, actions: &mut Vec<UiAction>) {
+    pub(super) fn video_box(&self, ui: &mut Ui, url: &str, poster: Option<&str>, size: Vec2, rounding: f32, actions: &mut Vec<UiAction>) -> Rect {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().rect_filled(rect, rounding, Color32::BLACK);
@@ -569,6 +651,7 @@ impl RustCord {
             }
         }
         self.video_overlay(ui, rect, &resp, url, rounding, bare, actions);
+        rect
     }
 
     /// The player's buttons over `rect` (shared by the chat and full screen),
@@ -623,7 +706,7 @@ impl RustCord {
         let seeking = ui.ctx().is_being_dragged(seek_id);
         // A slider being dragged keeps the controls up, even with the pointer off the video.
         let sliding = seeking || ui.ctx().is_being_dragged(id.with("volume"));
-        if ui.rect_contains_pointer(rect) || !st.playing || sliding {
+        if eframe::pointer_over(ui, rect) || !st.playing || sliding {
             painter.rect_filled(bar, Rounding { sw: rounding, se: rounding, nw: 0.0, ne: 0.0 }, Color32::from_black_alpha(153));
             // 32 px buttons with white 24 px icons: play at the far left,
             // volume and full screen at the far right.
@@ -653,7 +736,7 @@ impl RustCord {
                 actions.push(UiAction::VideoMute);
             }
             let button = Rect::from_center_size(c, vec2(32.0, 32.0));
-            let on = ui.rect_contains_pointer(button);
+            let on = eframe::pointer_over(ui, button);
             if let Some((volume, done)) = media_volume_slider(ui, &painter, id, button, on, if p.muted { 0.0 } else { p.volume }, self.theme.accent, false) {
                 actions.push(UiAction::VideoVolume { volume, done });
             }
@@ -699,11 +782,35 @@ impl RustCord {
                 }
                 sr.on_hover_cursor(CursorIcon::PointingHand);
             }
+            // A playing video only brings new pictures: the bar's next pixel
+            // and the time's next second are asked for here.
+            if st.playing {
+                let pixels = rail.width().max(1.0) * ui.ctx().pixels_per_point();
+                let pixel = st.duration.map_or(1.0, |d| d / f64::from(pixels));
+                let second = 1.0 - st.position.fract();
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(pixel.min(second).clamp(1.0 / 60.0, 1.0)));
+            }
         }
         // A click on the picture itself plays / pauses.
         if resp.clicked() && resp.interact_pointer_pos().is_some_and(|pos| !bar.contains(pos)) {
             actions.push(UiAction::VideoToggle(url.to_string()));
         }
+    }
+
+    /// Dev aid: RUSTCORD_DEV_VIDEO=<address> plays that video in the whole
+    /// window, once.
+    pub fn play_dev_video(&mut self) {
+        static PLAYED: std::sync::Once = std::sync::Once::new();
+        if PLAYED.is_completed() || self.current_channel.is_none() {
+            return;
+        }
+        PLAYED.call_once(|| {
+            let Ok(url) = crate::diagnostics::dev_var("RUSTCORD_DEV_VIDEO") else { return };
+            self.apply_action(UiAction::VideoToggle(url));
+            if let Some(player) = &mut self.video_player {
+                player.fullscreen = true;
+            }
+        });
     }
 
     /// The playing video filling the window (the player's full-screen
@@ -823,7 +930,7 @@ impl RustCord {
                             }
                             let url = media_url(th);
                             let shown = media_sized(ui, th, w, h);
-                            let r = super::media_image(ui, super::anim(&shown), vec2(w, h), 4.0, th.placeholder.as_deref());
+                            let r = super::media_image(ui, &shown, vec2(w, h), 4.0, th.placeholder.as_deref());
                             super::note_media(ui, &r, &url, &th.url);
                             let rect = r.rect;
                             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -880,28 +987,13 @@ impl RustCord {
             });
         let r = frame.response.rect;
         if hidden {
-            // A spoilered embed: covered until clicked (Discord blurs it).
-            let cover = ui.interact(r, ui.id().with(("embed_spoiler", m.id.0, idx)), Sense::click());
-            let (bg, bg_hover, _) = spoiler_colors(t);
-            ui.painter().rect_filled(r, 4.0, if cover.hovered() { bg_hover } else { bg });
-            spoiler_tag(ui, r, cover.hovered());
-            if cover.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                actions.push(UiAction::Reveal(m.id, SPOILER_KEY + idx));
-            }
+            self.embed_spoiler(ui, m, idx, r, 4.0, actions);
             return;
         }
         actions.append(&mut local);
         paint_embed_bar(ui.painter(), r, 4.0, outline.width, bar);
-        // Discord's "remove all embeds" ✕, just right of the card while hovered.
         if can_suppress {
-            let x = Rect::from_min_size(pos2(r.right(), r.top() - 2.0), vec2(20.0, 26.0));
-            if ui.rect_contains_pointer(r.union(x)) && self.context_menu.is_none() {
-                let b = ui.interact(x, ui.id().with(("embed_suppress", m.id.0, idx)), Sense::click());
-                ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(11.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
-                if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove all embeds")).clicked() {
-                    actions.push(UiAction::SuppressEmbeds { channel: m.channel_id, msg: m.id });
-                }
-            }
+            self.embed_suppress(ui, m, idx, r, actions);
         }
     }
 
@@ -1080,7 +1172,7 @@ impl RustCord {
             let (nw, nh) = dims(img, (400.0, 300.0));
             let cover = (r.width() / nw.max(1.0)).max(r.height() / nh.max(1.0));
             let shown = media_sized(ui, img, nw * cover, nh * cover);
-            super::paint_cover(ui, r, &super::anim(&shown), rounding);
+            super::paint_cover(ui, r, &super::chat_anim(ui, r, &shown), rounding);
             let resp = ui.interact(r, ui.id().with(("gallery", i, &img.url)), Sense::click());
             super::note_media(ui, &resp, &url, &img.url);
             let id = resp.id;
@@ -1210,9 +1302,9 @@ impl RustCord {
                         return;
                     }
                     let url = media.best_url();
-                    let r = ui.add(egui::Image::new(super::anim(&url)).fit_to_exact_size(vec2(85.0, 85.0)).rounding(8.0).sense(Sense::click()));
+                    let (rect, r) = ui.allocate_exact_size(vec2(85.0, 85.0), Sense::click());
+                    egui::Image::new(super::chat_anim(ui, rect, &url)).rounding(8.0).paint_at(ui, rect);
                     super::note_media(ui, &r, &url, &media.url);
-                    let rect = r.rect;
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         let size = media.width.zip(media.height).map(|(w, h)| (w as f32, h as f32));
                         actions.push(UiAction::View(crate::features::MediaView { image: url, video: None, link: media.url.clone(), size, file: None }));
@@ -1239,7 +1331,7 @@ impl RustCord {
                     }
                     let url = media_url(img);
                     let shown = media_sized(ui, img, iw, ih);
-                    let r = super::media_image(ui, super::anim(&shown), vec2(iw, ih), 8.0, img.placeholder.as_deref());
+                    let r = super::media_image(ui, &shown, vec2(iw, ih), 8.0, img.placeholder.as_deref());
                     super::note_media(ui, &r, &url, &img.url);
                     let rect = r.rect;
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1326,7 +1418,7 @@ impl RustCord {
         } else if choices.is_none() {
             let mut x = rect.left() + 12.0;
             if let Some(url) = current.and_then(|o| o.emoji.as_ref()).and_then(emoji_url) {
-                egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)).paint_at(ui, Rect::from_center_size(pos2(x + 11.0, rect.center().y), vec2(22.0, 22.0)));
+                super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, rect.center().y), vec2(22.0, 22.0)), egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)));
                 x += 30.0;
             }
             let fg = if current.is_some() { t.text_normal } else { t.text_muted };
@@ -1360,7 +1452,7 @@ impl RustCord {
                 .show(ui, |ui| {
                     ui.set_width(w - 2.0);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    egui::ScrollArea::vertical().max_height(list_h - 2.0).show(ui, |ui| {
+                    crate::ui::scroll::vertical().max_height(list_h - 2.0).show(ui, |ui| {
                         ui.set_width(w - 2.0);
                         if options.is_empty() {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
@@ -1373,7 +1465,7 @@ impl RustCord {
                             }
                             let mut x = r.left() + 8.0;
                             if let Some(url) = o.emoji.as_ref().and_then(emoji_url) {
-                                egui::Image::new(url).paint_at(ui, Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(22.0, 22.0)));
+                                super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(22.0, 22.0)), egui::Image::new(url));
                                 x += 30.0;
                             }
                             let p = ui.painter_at(Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - if o.default { 36.0 } else { 8.0 }, r.bottom())));
@@ -1537,14 +1629,15 @@ impl RustCord {
                         let username = user.map_or("", |x| x.username.as_str());
                         let shown = member.nick.as_deref().or(user.map(|x| x.display_name())).unwrap_or_default();
                         if let Some(r) = rank(&[shown, username]).filter(|_| !shown.is_empty()) {
-                            found.push((r, shown.to_string(), *u));
+                            let label = member.nick.as_deref().map(String::from).or_else(|| user.map(|x| crate::streamer::name(x).into_owned())).unwrap_or_default();
+                            found.push((r, label, *u));
                         }
                     }
                 }
                 None => {
                     for u in &ch.recipients {
                         if let Some(r) = rank(&[u.display_name(), &u.username]) {
-                            found.push((r, u.display_name().to_string(), u.id));
+                            found.push((r, crate::streamer::name(u).into_owned(), u.id));
                         }
                     }
                 }
@@ -1682,7 +1775,7 @@ pub(super) fn media_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui
     let shown_id = id.with("volume_shown");
     let now = ui.input(|i| i.time);
     let dragging = ui.ctx().is_being_dragged(slider_id);
-    let pointer_on = button_on || ui.rect_contains_pointer(pill.expand(6.0)) || dragging;
+    let pointer_on = button_on || eframe::pointer_over(ui, pill.expand(6.0)) || dragging;
     let last_on: Option<f64> = ui.ctx().data(|d| d.get_temp(shown_id));
     if pointer_on {
         ui.ctx().data_mut(|d| d.insert_temp(shown_id, now));
@@ -1732,6 +1825,29 @@ mod tests {
         assert_eq!(strip, Rect::from_min_max(pos2(64.0, 66.0), pos2(68.0, 356.0)));
         // The no-colour fallback is see-through.
         assert!(!overlay(0.2).is_opaque());
+    }
+
+    /// A link preview can be a card made of message components. A piece
+    /// RustCord can't read is left out, and the message still arrives.
+    #[test]
+    fn a_preview_made_of_components_keeps_what_can_be_read() {
+        let m: Message = serde_json::from_value(serde_json::json!({
+            "id": "1", "channel_id": "2", "author": { "id": "3", "username": "ferris" }, "content": "https://rustacean.net/card",
+            "embeds": [
+                { "type": "components", "url": "https://rustacean.net/card", "components": [
+                    { "type": 17, "accent_color": null, "components": [{ "type": 10, "content": "### Ferris" }] },
+                    { "type": "from the future" },
+                ] },
+                { "type": "link", "title": "Plain", "components": null },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(m.embeds.len(), 2);
+        assert_eq!(m.embeds[0].components.len(), 1);
+        assert_eq!(m.embeds[0].components[0].components[0].content.as_deref(), Some("### Ferris"));
+        assert!(m.embeds[1].components.is_empty());
+        // Ordinary previews are saved as before.
+        assert!(!serde_json::to_string(&m.embeds[1]).unwrap().contains("components"));
     }
 
     /// Discord's component states: in a server you only preview (or while an

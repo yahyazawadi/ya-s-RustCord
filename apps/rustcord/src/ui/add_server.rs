@@ -9,7 +9,7 @@ use crate::features::AddServerRequest;
 use crate::style::{bold_font, icon, icon_font, medium, Theme};
 use discord::model::Id;
 use eframe::egui::{
-    self, load::Bytes, pos2, text::LayoutJob, vec2, Align, Align2, Color32, FontFamily, FontId, ImageSource, Key, Order, Pos2, Rect, ScrollArea,
+    self, load::Bytes, pos2, text::LayoutJob, vec2, Align, Align2, Color32, FontFamily, FontId, ImageSource, Key, Order, Pos2, Rect,
     Sense, Stroke, TextEdit, Ui,
 };
 use std::collections::HashMap;
@@ -314,6 +314,10 @@ impl RustCord {
 
     /// The answer to a create / join: open the server, or say why not.
     pub fn add_server_done(&mut self, request: AddServerRequest, result: Result<Id, String>, captcha: Option<crate::captcha_view::Challenge>, code: Option<u64>) {
+        let stopped = code == Some(crate::invites::UNKNOWN_MESSAGE) && !matches!(request, AddServerRequest::Create(_));
+        if stopped {
+            self.invites.stopped_at = Some(std::time::Instant::now());
+        }
         if let (AddServerRequest::Accept { key, .. }, None) = (&request, &captcha) {
             // From an invite card or the invite window.
             let key = key.clone();
@@ -348,6 +352,7 @@ impl RustCord {
             }
             (Err(e), None) => {
                 log::warn!("add server: {e}");
+                let e = if stopped { super::invite_card::stopped_join().to_string() } else { e };
                 if let Some(a) = self.add_server.as_mut() {
                     a.busy = false;
                     a.error = Some(e);
@@ -457,7 +462,7 @@ fn landing(ui: &mut Ui, t: &Theme, m: Rect) -> Option<Act> {
     let footer = Rect::from_min_max(pos2(m.left() + 1.0, m.bottom() - 105.0), pos2(m.right() - 1.0, m.bottom() - 1.0));
     let list = Rect::from_min_max(pos2(m.left() + 1.0, m.top() + 128.0), pos2(m.right() - 1.0, footer.top()));
     let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(list));
-    ScrollArea::vertical().id_salt("add_server_templates").max_height(list.height()).auto_shrink([false, false]).show(&mut lui, |ui| {
+    crate::ui::scroll::vertical().id_salt("add_server_templates").max_height(list.height()).auto_shrink([false, false]).show(&mut lui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let row = |ui: &mut Ui, h: f32| ui.allocate_exact_size(vec2(list.width(), h), Sense::hover()).0;
         row(ui, 8.0);

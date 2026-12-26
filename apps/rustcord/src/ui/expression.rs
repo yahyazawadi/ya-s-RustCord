@@ -22,7 +22,7 @@ use discord::settings_proto::{decode_frecency, FavoriteGif, Frecency};
 use eframe::egui::{
     self,
     load::{BytesPoll, ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint},
-    pos2, vec2, Align2, Color32, ColorImage, CursorIcon, FontId, Frame, Key, Order, Pos2, Rect, RichText, ScrollArea,
+    pos2, vec2, Align2, Color32, ColorImage, CursorIcon, FontId, Frame, Key, Order, Pos2, Rect, RichText,
     Sense, Stroke, TextEdit, Ui, UiBuilder,
 };
 use reqwest::Method;
@@ -172,7 +172,7 @@ fn super_reaction_toggle(ui: &mut Ui, t: &Theme, rect: Rect, on: &mut bool, nitr
 /// while typing. It keeps the cursor while the picker is open. Returns
 /// whether the text changed (typed or cleared) and whether Enter was pressed
 /// in it.
-fn search_field(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, salt: &str, focus: bool) -> (bool, bool) {
+pub(super) fn search_field(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, salt: &str, focus: bool) -> (bool, bool) {
     let rect = ui.max_rect();
     let id = egui::Id::new(("expr_search", salt));
     let focused = ui.memory(|m| m.has_focus(id));
@@ -254,7 +254,7 @@ fn paint_badge(ui: &Ui, t: &Theme, r: Rect, b: &Badge, color: Color32) {
             ui.painter().rect_filled(r, r.width() * 0.3, overlay(0.16));
             ui.painter().with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, s, bold_font((r.height() * 0.34).max(7.0)), t.header_primary);
         }
-        Badge::Emoji(u) => egui::Image::new(u.as_str()).show_loading_spinner(false).paint_at(ui, r),
+        Badge::Emoji(u) => super::paint_contained(ui, r, egui::Image::new(u.as_str()).show_loading_spinner(false)),
         Badge::Nitro => {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::NITRO, icon_font(r.height() * 0.72), color);
         }
@@ -352,7 +352,7 @@ fn section_grid<T>(
     jump: Option<usize>,
     mut cell: impl FnMut(&mut Ui, Rect, usize, usize),
 ) -> (usize, Option<u64>, Option<(usize, Rect)>) {
-    let mut area = ScrollArea::vertical().id_salt(id).auto_shrink([false, false]);
+    let mut area = crate::ui::scroll::vertical().id_salt(id).auto_shrink([false, false]);
     if let Some(top) = jump.and_then(|j| g.tops.get(j)) {
         area = area.vertical_scroll_offset(*top);
     }
@@ -423,7 +423,7 @@ fn rail<T>(ui: &mut Ui, t: &Theme, id: egui::Id, sections: &[Section<T>], active
     let follow = ui.ctx().data(|d| d.get_temp::<usize>(last_active)) != Some(active);
     ui.ctx().data_mut(|d| d.insert_temp(last_active, active));
     let shown: Vec<usize> = (0..sections.len()).filter(|i| !matches!(sections[*i].badge, Badge::None)).collect();
-    ScrollArea::vertical()
+    crate::ui::scroll::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -524,7 +524,7 @@ fn footer(ui: &Ui, t: &Theme, rect: Rect, picture: Option<&str>, title: &str, su
     let mut x = rect.left() + RAIL + 16.0;
     if let Some(u) = picture {
         let r = Rect::from_center_size(pos2(x + 14.0, rect.center().y), vec2(28.0, 28.0));
-        egui::Image::new(u).show_loading_spinner(false).paint_at(ui, r);
+        super::paint_contained(ui, r, egui::Image::new(u).show_loading_spinner(false));
         x += 36.0;
     }
     let right = if badge.is_some() { rect.right() - 48.0 } else { rect.right() - 12.0 };
@@ -571,7 +571,7 @@ pub(super) fn sticker_uri(ctx: &egui::Context, id: discord::model::Id, format: u
     let ppp = ctx.pixels_per_point();
     // Discord asks for 160 px, or 320 on high-density screens.
     let fetch = if ppp > 1.0 { 320 } else { 160 };
-    let play = play && animating();
+    let play = play && super::sticker_plays();
     if format == 3 {
         let json = Sticker::animated_url(id, 3, fetch)?;
         let px = (size * ppp).round().clamp(16.0, 512.0) as u32;
@@ -883,7 +883,7 @@ fn tile_frame(ui: &Ui, rect: Rect, moving: &str, scrolling: bool, played: &mut V
 /// it. The hovered tile gets a star (favourite) when `favs` is loaded.
 #[allow(clippy::too_many_arguments)]
 fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Frecency>, autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
-    ScrollArea::vertical().id_salt(("gif_grid", salt)).auto_shrink([false, false]).show(ui, |ui| {
+    crate::ui::scroll::vertical().id_salt(("gif_grid", salt)).auto_shrink([false, false]).show(ui, |ui| {
         let gap = 6.0;
         let col_w = ((ui.available_width() - gap) / 2.0).floor();
         let origin = ui.cursor().min;
@@ -931,7 +931,7 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Fre
             if let Some(f) = favs {
                 let fav = f.is_favorite_gif(&tile.fav.url);
                 let sr = Rect::from_min_size(pos2(rect.right() - 34.0, rect.top() + 6.0), vec2(28.0, 28.0));
-                on_star = ui.rect_contains_pointer(sr);
+                on_star = eframe::pointer_over(ui, sr);
                 ui.painter().rect_filled(sr, 6.0, Color32::from_black_alpha(if on_star { 210 } else { 150 }));
                 let (glyph, c) = if fav { (GLYPH_STAR_FILLED, GOLD) } else { (GLYPH_STAR, if on_star { GOLD } else { Color32::WHITE }) };
                 ui.painter().text(sr.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), c);
@@ -960,7 +960,7 @@ fn paint_trending(p: &egui::Painter, c: Pos2, color: Color32) {
 /// each over a clip (`(still, clip)`) that plays like the grid's tiles.
 #[allow(clippy::too_many_arguments)]
 fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_bg: Option<(String, String)>, cats: &[(String, String)], autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
-    ScrollArea::vertical().id_salt("gif_home").auto_shrink([false, false]).show(ui, |ui| {
+    crate::ui::scroll::vertical().id_salt("gif_home").auto_shrink([false, false]).show(ui, |ui| {
         let gap = 8.0;
         let w = ((ui.available_width() - gap) / 2.0).floor();
         let th = 110.0;
@@ -1040,6 +1040,9 @@ impl RustCord {
     /// the picker if that tab is already showing. `anchor`: the composer's
     /// top-right corner (the picker sits above it).
     pub fn toggle_expression(&mut self, channel: Id, tab: ExpressionTab, anchor: Pos2) {
+        // (Of two message boxes, the channel's and a thread's beside it, this is
+        // the one in use: the picker follows it.)
+        self.compose.composer_owner = Some(channel);
         install_posters(&self.ctx);
         match self.compose.expression.as_mut() {
             Some(p) if p.channel == channel && p.tab == tab => self.close_expression(),
@@ -1232,7 +1235,7 @@ impl RustCord {
         self.gif_search_tick();
         let Some(p) = self.compose.expression.as_ref() else { return };
         // Gone with its channel, or a reaction picker took over.
-        if self.current_channel != Some(p.channel) || self.emoji_picker.is_some() {
+        if (self.current_channel != Some(p.channel) && self.split_thread() != Some(p.channel)) || self.emoji_picker.is_some() {
             self.close_expression();
             return;
         }
@@ -2027,7 +2030,7 @@ impl RustCord {
                 }
                 let size = (cell.width() - 8.0).clamp(20.0, 40.0);
                 let pic = Rect::from_center_size(cell.center(), vec2(size, size));
-                egui::Image::new(uri).show_loading_spinner(false).paint_at(ui, pic);
+                super::paint_contained(ui, pic, egui::Image::new(uri).show_loading_spinner(false));
                 if lock {
                     // Discord's locked emoji: 60 % black over it, a 16 px lock.
                     ui.painter().rect_filled(pic, 2.0, Color32::from_black_alpha(153));

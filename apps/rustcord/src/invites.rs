@@ -33,6 +33,12 @@ pub const USER_BANNED: u64 = 40007;
 pub const TOO_MANY_USER_GUILDS: u64 = 30001;
 /// "This server is at capacity".
 pub const GUILD_AT_CAPACITY: u64 = 30019;
+/// "Unknown Message". To a join it is no message's fault: Discord answers it
+/// when its own checks stop the account, and often ends the login right after
+/// (#643).
+pub const UNKNOWN_MESSAGE: u64 = 10008;
+/// How long after a join Discord stopped an ended login is put down to it.
+const STOPPED_JOIN_ENDS_LOGIN: Duration = Duration::from_secs(60);
 
 // ---- finding invites in text ------------------------------------------------
 
@@ -589,6 +595,7 @@ fn profile_of(p: &Value) -> Option<GuildProfile> {
         badge_hash: text_of(&p["badge_hash"]),
         custom_banner_hash: text_of(&p["custom_banner_hash"]),
         traits: traits.into_iter().map(|(_, t)| t).collect(),
+        game_application_ids: p["game_application_ids"].as_array().into_iter().flatten().filter_map(id_of).take(20).collect(),
     })
 }
 
@@ -890,6 +897,8 @@ pub struct Invites {
     pub joining: HashSet<String>,
     /// Joined: open this server (at this channel) once it arrives.
     pub open_when_joined: Option<(Id, Option<Id>)>,
+    /// When Discord last stopped the account from joining a server.
+    pub stopped_at: Option<Instant>,
 }
 
 /// The invite window (Discord's invite modal).
@@ -907,6 +916,13 @@ pub struct Window {
 impl Invites {
     pub fn new(failed: Vec<i64>, wall_ms: i64) -> Self {
         Invites { resolver: Resolver::with_failures(failed, wall_ms), dirty: true, ..Default::default() }
+    }
+
+    /// Whether a login that ended at `now` ended because Discord stopped the
+    /// account from joining a server moments before. Asked once: the next
+    /// login starts afresh.
+    pub fn stopped_before(&mut self, now: Instant) -> bool {
+        self.stopped_at.take().is_some_and(|t| now.saturating_duration_since(t) < STOPPED_JOIN_ENDS_LOGIN)
     }
 
     /// The invites in a message's text and in what it forwards (each read
@@ -1148,6 +1164,20 @@ mod tests {
         assert_eq!(click(Some(&State::Resolved(Box::new(gdm.clone()))), false, no, none, yes), Click::GoThere);
         assert_eq!(click(Some(&State::Resolved(Box::new(gdm))), false, no, none, no), Click::Window);
         assert_eq!(click(None, true, yes, none, no), Click::Nothing);
+    }
+
+    #[test]
+    fn a_login_ended_right_after_a_stopped_join_is_put_down_to_it_once() {
+        let mut inv = Invites::default();
+        let now = Instant::now();
+        assert!(!inv.stopped_before(now));
+        // Issue #643's log: the login ended 7 s after the join was refused.
+        inv.stopped_at = Some(now);
+        assert!(inv.stopped_before(now + Duration::from_secs(7)));
+        assert!(!inv.stopped_before(now + Duration::from_secs(8)));
+        // An hour later it is something else.
+        inv.stopped_at = Some(now);
+        assert!(!inv.stopped_before(now + Duration::from_secs(3600)));
     }
 
     #[test]
